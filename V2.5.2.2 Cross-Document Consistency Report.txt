@@ -1,0 +1,394 @@
+# v2.5.2.2 Cross-Document Consistency Report — Canonical 11-Role Model
+
+> **DRAFT NOT APPROVED — NO CODE — NO SQL — NO MIGRATIONS — NO IMPLEMENTATION — FOUNDER APPROVAL REQUIRED.**
+> This report reviews the v2.5.2 package in `../v2.5.2/` (all ten documents
+> listed in §2). It approves nothing, decides no D-item, and invents no test
+> result. "Resolved" below means the v2.5.2 text itself resolves the
+> contradiction as a *proposal*; founder approval remains OPEN in every case.
+> "Unresolved" means the v2.5.2 text contradicts itself or leaves a
+> role/grant/pool/definer assignment unspecified such that two implementers
+> could build different security boundaries from the same package.
+
+## 1. Canonical model applied (the yardstick)
+
+Source: `PHASE_1A_ENGINEERING_SPECIFICATION_v2.5.2.md` §5.3, restated in
+`V2.5.2_POSTGRESQL_ROLE_UNIFICATION_REPORT.md` ("Canonical decision proposed
+for founder review"). Eleven roles, no generic `erp_app`, no generic
+`erp_worker`:
+
+| # | Role | Login / surface (Spec §5.3) |
+|---|---|---|
+| 1 | `erp_owner` | NOLOGIN; owns schema/tables/functions; controlled migration `SET ROLE` only |
+| 2 | `erp_migrate` | Login, migration job only; DDL/backfill as `erp_owner` |
+| 3 | `erp_identity_svc` | Login, pre-context identity + E session |
+| 4 | `erp_tenant_app` | Login, tenant T session API |
+| 5 | `erp_platform_app` | Login, platform P session API |
+| 6 | `erp_support_ro` | Login, support S session; SELECT-only allow-list |
+| 7 | `erp_job_claimer` | Login, scheduler/claimer only; claim/lease, metadata only |
+| 8 | `erp_worker_tenant` | Login, tenant jobs/outbox/export/mail execution |
+| 9 | `erp_worker_platform` | Login, platform job execution |
+| 10 | `erp_backup` | Login, backup/restore only |
+| 11 | `erp_maintenance` | Login disabled by default, emergency only |
+
+Fixed mappings (Spec §5.3): unauthenticated identity and E →
+`erp_identity_svc`; T → `erp_tenant_app`; P → `erp_platform_app`; S →
+`erp_support_ro`. Claim/lease → `erp_job_claimer`; tenant job/outbox/export/
+mail execution → `erp_worker_tenant`; platform job execution →
+`erp_worker_platform`. Separate pools/credentials per login role; no pool
+fallback. API permission codes authorize the human action and never select
+or elevate the PostgreSQL role. No `SECURITY DEFINER` by default; exceptions
+inventoried, owned by `erp_owner`, fixed `search_path`, context-validating,
+PUBLIC EXECUTE revoked, granted to one surface role. Grants per table, per
+column where sensitive, per operation, from a written inventory diffed
+against the live catalogue; no blanket grants, no PUBLIC grants, no
+SUPERUSER/BYPASSRLS/CREATEROLE/CREATEDB/REPLICATION for login roles except
+the controlled migration path, no transitive membership beyond the migration
+`SET ROLE erp_owner` path. RLS/role separation does not stop SQL injection
+or compromise of the relevant role; acceptance or stronger isolation is
+D8 OPEN.
+
+## 2. Documents reviewed (all of `../v2.5.2/`)
+
+1. `PHASE_1A_ENGINEERING_SPECIFICATION_v2.5.2.md` ("Spec")
+2. `PHASE_1A_API_CONTRACTS_v2.5.2.md` ("API")
+3. `PHASE_1A_SECURITY_OPERATIONS_v2.5.2.md` ("SecOps")
+4. `V2.5.2_DATABASE_AND_ARCHITECTURE_REVIEW.md` ("DB Review")
+5. `V2.5.2_ACCEPTANCE_AND_VERIFICATION_MATRIX.md` ("Acceptance")
+6. `V2.5.2_TRACEABILITY_MATRIX.md` ("Traceability")
+7. `V2.5.2_OPEN_DECISIONS_REGISTER.md` ("OD Register")
+8. `V2.5.2_FOUNDER_APPROVAL_CHECKLIST.md` ("Founder Checklist")
+9. `V2.5.2_INDEPENDENT_QUALITY_AUDIT.md` ("Audit")
+10. `V2.5.2_POSTGRESQL_ROLE_UNIFICATION_REPORT.md` ("Unification Report")
+
+Method: every occurrence of each canonical role name, of the removed generic
+names, and of generic substitutes ("application role", "app role", "worker
+role", "the worker", "identity service/path") was checked against §1 above,
+together with session mapping (E/T0/T/P/S, challenge and token credentials),
+job claim/execution, support read/audit writes, pool behaviour, definer
+functions, and grant statements.
+
+## 3. Verdict in one paragraph
+
+The headline unification is real: the generic `erp_app`/`erp_worker` roles
+are gone as live assignments, the worker is split three ways, and
+owner/migrate/backup/maintenance are retained (§4, R-01…R-08). But the model
+is **not yet consistently applied to the edges**: T0/challenge/token/no-session
+surfaces have no assigned role; the S session's mandatory audit write and its
+logout/end writes have no role that is allowed to perform them; platform
+control-plane writes into tenant tables, pre-context identity reads of tenant
+tables, cross-tenant job claiming/cleanup, and backup/maintenance access
+under FORCE RLS are asserted without the grant/policy assignments that would
+make them possible without widening a role; the per-table/column/operation
+grant inventory itself does not exist in the package; and Acceptance does
+not yet test several separations the Unification Report requires. Eighteen
+unresolved items (U-01…U-18, §5) must be dispositioned — by amendment text
+and/or founder decision under D8/D12 and related D-items — before the role
+model can be approved as buildable. None of this is implementation
+authorization: **implementation remains NO**.
+
+## 4. Contradictions found and resolved by the v2.5.2 text (proposal only)
+
+| ID | Where (exact section) | Amendment / clause | Contradiction | Status |
+|---|---|---|---|---|
+| R-01 | Spec §5.3; Unification Report "Contradictions corrected" #1 | "no generic `erp_app` role exists"; per-surface roles | Generic API role vs per-surface roles in earlier summaries | **Resolved** as proposal; generic wording survives only as prose shorthand (see U-12/U-18) |
+| R-02 | Spec §5.3, §13.2; DB Review §4; Unification #2 | `erp_job_claimer` / `erp_worker_tenant` / `erp_worker_platform` split; separate credentials/pools; execution revalidates context/status/scope | One worker credential claiming and executing tenant + platform work | **Resolved** in principle; claim scope and job classification gaps remain (U-06, U-07) |
+| R-03 | Spec §5.3; DB Review §2; SecOps §12.2; Unification #3 | Owner/migrate/backup/maintenance retained alongside per-surface roles | Later per-surface summary had dropped them | **Resolved** as a list; their grant mechanics remain unspecified (U-08, U-16) |
+| R-04 | Spec §5.3 session mapping; Unification #4 | E/unauthenticated identity → `erp_identity_svc`; T → `erp_tenant_app`; P → `erp_platform_app`; S → `erp_support_ro` | Session-to-role mapping previously implicit/conflicting | **Resolved** for E/T/P/S; T0/challenge/token/health unmapped (U-01) |
+| R-05 | Spec §5.3; Unification #5 | "API permission codes … never select or elevate the PostgreSQL role" | Permission catalogue (API §4) could be misread as role selection | **Resolved**; API itself never states the DB-role mapping (U-15) |
+| R-06 | Spec §5.3, §5.6, §12.1; DB Review §2; SecOps §9, §12.4; Audit §4; Unification #7 | Honest RLS boundary: forgeable `set_config`; injection/compromised role = all granted tenants; wording discipline | Absolute/zero-leakage isolation claims | **Resolved** as wording; risk acceptance itself is D8 OPEN, not resolved |
+| R-07 | Spec §13.1 vs §1.2/§9.1/§11; DB Review §3; Founder Checklist Act 1 | 45-table denominator supersedes 41; four added tables named | 41 vs 45 denominator | **Resolved by override** (§13 governs); stale 41/"three new tables" text remains in §1.2, §9.1, §11 (U-18) |
+| R-08 | Spec §13.8; API §15.7 (gate sentence); OD Register header | OD B-code/B-pilot/B-delete/B-sale gates are the single source | Spec §11 / API §14 gate placement conflicts (F18) | **Resolved by override**; §11 text still lists D5/D8/D13-class items as "blocking before code" (U-18); API alias mapping is wrong (U-14) |
+| R-09 | Spec §13.5; API §15.4 vs API §3.4 default set | Default S set excludes `settings.read` and file metadata | API §3.4 default set includes both | **Resolved by override**; §3.4 text unamended in place (U-18) |
+| R-10 | Spec §13.3; API §15.2 vs API §1.2 C-03, §10.1 | Bootstrap is operator command only; HTTP claim route removed | Conditional HTTP bootstrap claim route | **Resolved by override**; C-03/§10.1 text remains (U-18). Which DB role the operator command uses is unspecified (U-01/U-16) |
+| R-11 | API §15.2 vs API §4 last rule | Platform permission assignment routes `GET/PUT /platform/admins/{id}/permissions` exist | §4: "no route edits platform permission assignments in Phase 1A" | **Resolved by override**; §4 text remains (U-18); DB role for the write is presumably `erp_platform_app` but never stated (U-15) |
+| R-12 | Spec §5.3, §13.2; DB Review §2–§3; SecOps §9, §12.2 | Grant inventory + live-catalogue CI diff; no PUBLIC/BYPASSRLS/SUPERUSER/transitive membership; column grants for secret columns; definer inventory | Uninventoried grants/definer functions widening surface silently | **Resolved as a requirement**; the inventory itself is absent (U-15) and definer choice is open (U-09) |
+| R-13 | Spec §5.4; SecOps §9; Acceptance DB-03 | Transaction-local context; pool checkout/return verification; A→B→none, rollback/timeout/cancel; S read-only state must not leak | Pooled-connection context leakage | **Resolved as a requirement**; conflicts with separate-pools clause remain (U-10) |
+| R-14 | All ten documents (footer/header) | "PostgreSQL role terminology … follows Spec §5.3. There is no generic `erp_app`/`erp_worker`; D1–D27 remain OPEN" | Documents drifting into local role definitions | **Resolved** terminologically; footers do not cure the assignment gaps in §5 |
+
+## 5. Unresolved contradictions and unspecified assignments
+
+Each item names the exact sections in tension, the clause that creates the
+problem, and the decision it maps to. All require amendment text; several
+also require a founder decision. No item is closed by this report.
+
+### U-01 — T0, MFA challenge, token credentials, health, and operator bootstrap have no DB role
+Spec §4.3 defines T0 and the MFA challenge as distinct credentials; API §3.1
+adds T0, §3.2 challenge/token credentials (invitation, password-reset,
+bootstrap claim), §5.1 health routes. Spec §5.3 maps only "unauthenticated
+identity and E", T, P, S. Whether T0 context-list/selection, challenge
+completion, token redemption, and unauthenticated health/readiness run as
+`erp_identity_svc` (and with what grants on `memberships`, `sessions`,
+`mfa_challenges`, token tables) is never stated; the operator bootstrap
+command (Spec §13.3, SecOps §3) likewise names no role — identity service,
+migrate, and maintenance are all plausible readings with very different
+blast radii. *Maps to D12 (roles/grants), D18 (bootstrap custodians/mechanism).*
+
+### U-02 — S-session audit write and S logout/end writes have no permitted role
+`erp_support_ro` is SELECT-only with "No INSERT/UPDATE/DELETE" (Spec §5.3;
+DB Review §2). Yet every S read must first append support-event + tenant/
+platform audit in "a separate short insert-only transaction" (Spec §4.8.4,
+§7.1; API §3.3 layer 4; SecOps §4; Acceptance SU-03), S logout ends the
+grant (Spec §13.5; API §15.4), and `POST /platform/support-grants/{id}/end`
+under an S session ends the grant and revokes the session (API §3.3). No
+document names the role performing these writes. Each candidate breaks a
+stated rule: `erp_support_ro` breaks SELECT-only; `erp_tenant_app` /
+`erp_platform_app` breaks the fixed session mapping and opens a write-capable
+pool inside an S request; a definer function is nowhere inventoried for this.
+Pool/transaction switching and atomicity (audit-before-release, TOCTOU
+revalidation Spec §13.5) are consequently unspecified. *Maps to D12, D20
+(support matrix), D22 (support lifecycle).*
+
+### U-03 — S allow-list reaches a PG table the support role may not read; support grant inventory absent
+API §3.4 allow-lists `GET /permissions` for S; `permissions` is a PG
+platform-global table (Spec §1.2/§13.1 classes), while Spec §5.3 forbids
+`erp_support_ro` "platform tables" and DB Review §2 limits it to a SELECT
+allow-list of tenant tables/columns. Either `/permissions` is denied to S,
+or a named PG exception exists — the package says neither. More generally,
+the exact table/column list `erp_support_ro` may SELECT (including
+conditional memberships/audit/export-metadata/settings/entitlements,
+Spec §13.5) is not enumerated anywhere, so D20 cannot be approved against a
+concrete grant set. *Maps to D12, D20.*
+
+### U-04 — Platform control-plane writes into tenant tables vs "no tenant business access"
+Spec §5.2: platform-initiated access to one tenant's T/TC/T* rows (support
+grant creation/acceptance, deletion preparation, entitlement update) sets
+transaction-local context to that tenant "under the same RLS policies";
+Spec §5.3 limits `erp_platform_app` to PG tables plus "explicitly
+inventoried single-tenant control-plane paths" and "No general tenant
+business-data access"; Spec §13.2 narrows it further to "cross-tenant
+support-grant metadata only, no tenant business rows". Provisioning
+(tenant+company+branch+roles+membership+invitation, Spec §1.1 C01), tenant
+status transitions, support lifecycle transitions (T table
+`support_access_grants` + `support_access_events` + both audits + outbox),
+deletion preparation/approval (T `data_deletion_jobs`, PG
+`deletion_approvals`), and entitlement/limit updates all write tenant-class
+rows from a P session, but no inventory lists which tables/operations
+`erp_platform_app` is granted, which of these run under tenant context vs
+platform context, or how RLS policies admit the platform role for exactly
+one tenant without admitting it for all. §13.2's "metadata only" and §5.2's
+write paths cannot both be the whole truth. *Maps to D12; D7/D20/D22/D23 for
+the affected flows.*
+
+### U-05 — Pre-context identity reads of tenant-class tables; two-role request flow unspecified
+Spec §13.2 gives `erp_identity_svc` "read own memberships for context list
+by verified user_id" — but `memberships` is a T table whose policy is
+`tenant_id = ctx_tenant` (§13.2 policy shapes), and pre-context there is no
+tenant context. The mechanism (own-row policy exception on a T table,
+definer function, or grant without RLS admission) is not chosen. The same
+gap covers session lookup on every authenticated request: secret columns
+are restricted to identity paths (Spec §5.3, §13.2), so a T/P/S request
+apparently begins on the identity pool and switches to its surface pool —
+ordering, transaction boundaries, audit atomicity, and failure behaviour of
+that switch are specified nowhere (API contains no DB-role column or
+statement at all). *Maps to D12; D3/D4/D6 for session/context shape.*
+
+### U-06 — Claimer scope: platform jobs, cross-tenant claim scan, scheduler lock
+Spec §13.2 scopes `erp_job_claimer` to claiming `background_jobs`/
+`outbox_events` returning id/type/context/attempt with lease update. DB
+Review §4 and SecOps §7 speak of claiming generically, and `platform_jobs`
+(PG) must also be claimed by someone — claimer, `erp_worker_platform`
+(which would collapse claim/execute separation for platform work), or
+unspecified. Claiming is inherently a cross-tenant scan of T* rows with no
+tenant context: the policy/grant that admits the claimer to due rows of all
+tenants while denying payload/business reads is not stated, and neither is
+which role holds the scheduler advisory lock (Spec §13.7; DB Review §4).
+*Maps to D12.*
+
+### U-07 — Job-type → executing-role classification absent; cleanup jobs need cross-tenant enumeration
+The closed job denominator (Spec §1.3 + §13.7: `email.send`,
+`export.generate/expire`, `session.cleanup`, `support_grant.expire`,
+`download_token.cleanup`, `backup.verify`, `tenant.deletion_prepare`,
+`backup.create`, `file.orphan_cleanup`, `file.object_remove`,
+`idempotency.cleanup`, `invitation.cleanup`, `tenant.lifecycle_transition`,
+`audit.retention`) is never classified tenant vs platform, so the executing
+role is ambiguous for most types: platform invitation/deletion mail vs
+tenant mail under `email.send`; `session.cleanup`/`invitation.cleanup` over
+ID/PG tables; `idempotency.cleanup` over both surfaces; `audit.retention`
+over both audit stores. Expiry/cleanup types must enumerate rows across all
+tenants, contradicting `erp_worker_tenant` "one claimed tenant context at a
+time … no unscoped scan" (Spec §5.3) unless claimer-mediated per-tenant
+fan-out is specified — it is not. Mail token generation at send time
+(Spec §13.7) writes token hashes into tenant `invitations`, ID
+`password_reset_tokens`, or PG `platform_invitations` depending on mail
+kind; which worker role may write which is unstated. `tenant.deletion_prepare`
+and export generation read broadly across tenant tables; their grant breadth
+relative to `erp_tenant_app` is unstated. *Maps to D12; D21/D24 for
+download/audit-retention effects.*
+
+### U-08 — Backup and maintenance access under FORCE RLS with no BYPASSRLS is unexplained
+Spec §5.3: all login roles except the controlled migration path are
+non-owner with no BYPASSRLS; `erp_backup` has "Backup read and restore into
+target environment"; `erp_maintenance` is "Read first; write only with
+approved plan". DB Review §2: FORCE RLS on T/TC/T*. A non-owner,
+non-BYPASSRLS role with no tenant context reads zero tenant rows under the
+stated policies, so backup completeness, restore write/DDL authority
+(owner? migrate? backup?), `backup_catalog`/`restore_jobs` writes, and
+maintenance read scope all lack a mechanism. SecOps §12.3 additionally makes
+backup creation "a scheduled platform job" (→ `erp_worker_platform` by
+Spec §5.3 job mapping) while Spec §1.3 lists `backup.verify` as a platform
+job and API §4 gives humans `platform.ops.backup_verify` — three different
+actors (backup role, platform worker, P-session human) with no assignment of
+who creates, verifies, catalogues, and restores. *Maps to D12, D13 (keys/
+restore), D9 (RPO/RTO evidence).*
+
+### U-09 — SECURITY DEFINER: existence, owner naming, and choice vs role path undecided
+Spec §5.3: none by default; exceptions owned by `erp_owner`, fixed
+`search_path`, context-validating, PUBLIC EXECUTE revoked, one surface role.
+Spec §13.2: pre-context paths are "each a separate least-privilege DB role
+(or an inventoried SECURITY DEFINER function owned by a non-login owner,
+fixed search_path, no dynamic SQL)" — the parenthetical leaves the central
+design choice open, and "a non-login owner" does not name `erp_owner`.
+DB Review §2 and SecOps §12.2 repeat "only inventoried" without an
+inventory. No function is listed anywhere, so it is unknown whether the
+approved model contains zero definer functions or several load-bearing ones
+(identity lookup, claiming, S audit append — cf. U-02/U-05/U-06), each of
+which would run with owner rights over FORCE-RLS tables. *Maps to D12, D8.*
+
+### U-10 — Separate pools per role vs singular pool sizing and shared-connection tests
+Spec §5.3: "Separate connection pools/credentials are used per login role;
+a pool must never silently fall back to another role" (ten login pools).
+Spec §13.8 / SecOps §12.2 capacity model speaks of "pool size" in the
+singular with no per-role sizing; Spec §5.4 requires S read-only state not
+to leak "to the next user of a pooled connection, in either direction",
+which presupposes a connection can pass between S and non-S use — impossible
+under strict per-role pools, and Acceptance DB-03 tests "A then B one
+connection … S read-only leak" without stating whether that connection is
+within one role's pool or across pools. Multi-role requests (U-02, U-05)
+additionally need a stated rule for holding two pools' connections in one
+request (deadlock/ordering, partial-failure semantics). *Maps to D12, D9/D16
+(capacity/hosting values).*
+
+### U-11 — DB-backed rate-limit counters have no table in the 45 denominator and no writing role
+SecOps §12.2: "Rate-limit counters are DB-backed and shared across
+replicas"; Spec §13.8: "per-replica limits are not acceptable". The
+45-table denominator (Spec §13.1) contains `login_attempts` (classed
+ambiguously "ID/PG restricted", Spec §1.2) but no general rate-limit
+counter table, and no role assignment for counter increments on
+unauthenticated, T0/E, P, and especially S requests (`erp_support_ro`
+cannot INSERT/UPDATE). Either a 46th table exists, counters live in an
+existing table by a stated rule, or the DB-backed claim is withdrawn —
+the package does none of these. *Maps to D12, D9/D16.*
+
+### U-12 — Acceptance does not test several required role separations; generic role wording persists
+Unification Report "Required verification" demands: catalogue diff;
+negative tests for every role against every table class; session-surface
+mismatch; claimer-cannot-execute and worker-cannot-claim; support write
+attempts; pool leakage; migration/backup/maintenance credential misuse.
+Acceptance instead has DB-01…DB-04 (DB-04: "direct set_config as app
+role"), AD-01 ("UPDATE/DELETE as app/worker"), RT-01 (session types, not
+DB roles), JB-01/JB-02 (no claimer/worker separation), SU-03 (S write gate).
+There is no row for: claimer executing or reading payload; either worker
+claiming; `erp_backup`/`erp_maintenance`/`erp_migrate`/`erp_owner` misuse;
+T0/challenge role surface; S audit-append role (U-02); per-role × table-class
+matrix cell counts. Spec §9.2's "six PostgreSQL threat cases … executed
+under the real connection roles" is broader than the Acceptance rows that
+supposedly evidence it. Generic "application role"/"app role"/"worker role"
+prose also persists in Spec §1.1 C07, §5.1, §5.6, §7.1, §9.8, §12.1/12.3;
+SecOps §6, §9; Audit §3 F11, §4 — each instance is ambiguous about which of
+the eleven roles is meant (e.g. audit insert-only "for application and
+worker roles" does not say whether identity, claimer, support, or backup
+roles may insert audit). *Maps to D12 (matrix/severity/reviewer).*
+
+### U-13 — Traceability and package inventory are incomplete/inaccurate for the role model
+Traceability F11 ("roles/column grants") cites "Spec §13.2, SecOps §12.2,
+DB-02/DB-04" — omitting the canonical Spec §5.3, DB Review §2, and the
+Unification Report itself; F1 similarly omits §5.3. Traceability's closing
+row and Audit §7.1 claim "Nine files"/"nine v2.5.2 files" and list nine,
+but the package contains ten documents — the Unification Report is
+unlisted; Spec's header companion list likewise omits DB Review, Acceptance,
+and the Unification Report. A founder signing "the package" cannot tell
+from these inventories whether the role unification report is inside the
+approval. *Maps to D1 (scope of approval), D12.*
+
+### U-14 — API §15.7 decision-alias mapping is false
+API §15.7: "API O-01…O-10 are aliases of OD D18–D27 respectively". They are
+not: O-01 (approve corrections C-01…C-12) ≠ D18 (bootstrap custodians);
+O-02 (support model) ≠ D19 (MFA recovery); O-03 (bootstrap mechanism) ≠ D20
+(support matrix); O-05 (platform permission assignment) ≠ D22 (support
+lifecycle); O-07 (download model) ≠ D24 (retention/legal hold), etc. The
+correct mapping is many-to-many (e.g. O-02→D20/D22, O-03→D18/D19,
+O-05→D7/D18, O-07→D21, O-01→D1/D7/D12…). Until corrected, a decision
+recorded against an O-item could be read as closing the wrong D-item —
+including D20/D22 support items that gate the `erp_support_ro` grant set.
+API §14's reuse of D5/D6/D10 numbers should likewise be confirmed against
+the OD Register rather than assumed identical. *Maps to D1, D12, D20, D22.*
+
+### U-15 — The grant inventory itself is absent; API never states DB-role assignment
+Every document requires a written per-table/per-column/per-operation grant
+inventory diffed in CI (Spec §5.3; DB Review §3; SecOps §9/§12.2;
+Acceptance DB-01/DB-02), and D12 asks founders to approve "DB roles/grants/
+matrix". No document contains the inventory: for 45 tables × 11 roles, the
+granted operations, sensitive-column restrictions, policy admission per
+role, and audit-insert rights per role (identity? claimer? support? backup?)
+are all unspecified, as are grants on sequences/functions and the
+`permissions` read exception for tenant/support roles (Spec §5.2 vs §5.3,
+cf. U-03). API — the document implementers build routes from — contains no
+DB-role assignment per route/surface at all, only the footer reference to
+Spec §5.3. Approving D12 today would approve a principle, not a grant set.
+*Maps to D12 primarily; D8 for residual blast radius per role.*
+
+### U-16 — Migrate/owner/maintenance mechanics: membership, backfill, enablement
+Spec §5.3: `erp_migrate` performs "DDL and classified backfill as
+`erp_owner`" via `SET ROLE`, while "any membership beyond the migration
+`SET ROLE erp_owner` path fails CI" — membership of `erp_migrate` in
+`erp_owner` is precisely what makes `SET ROLE` possible, so the CI rule
+needs exact wording (which memberships exist, `INHERIT` on/off, who may
+grant them). "Classified backfill" reading/writing tenant rows as owner
+under FORCE RLS, short-lived credential issuance/rotation ownership, and
+`erp_maintenance` enablement (who enables a disabled login, for how long,
+with what grants, recorded where; SecOps §5/§9 "emergency only, read-first,
+time-boxed, approved, recorded" without custodian or role mechanics) are
+unspecified. *Maps to D12, D18/D19 (custodians), D13.*
+
+### U-17 — OD Register and Founder Checklist do not name the 11-role approval
+OD D12 ("DB roles/grants/matrix/severity/reviewer") and Founder Checklist
+Act 1 ("per-surface DB roles and grant-inventory gate") never enumerate the
+eleven roles, the session/job mappings, the definer policy, or the U-items
+above; a founder could check Act 1 believing a different role set was
+approved. This v2.5.2.2 package supplies the missing approval items as
+proposals (Updated Open Decisions Register, role-model items RM-1…RM-12;
+Founder Review Checklist) — all OPEN, none approved by being written here.
+*Maps to D12, D8, D1.*
+
+### U-18 — Stale pre-override text remains load-bearing if read without §13/§15
+Resolved-by-override items R-07…R-11 leave contradictory text in place:
+Spec §1.2 (41 tables), §9.1 ("three v2.5.2 tables"), §11 (gate placement,
+"three new tables"); API §3.4 (default S set), §4 (no assignment routes),
+§1.2 C-03/§10.1 (HTTP bootstrap). The override clauses (Spec §13 header,
+API §15 header) make the proposal internally decidable, but any excerpt,
+ticket, or implementer reading a single section will extract the wrong
+rule — including security-relevant ones (S default set, bootstrap surface).
+Editorial amendment deleting or annotating the stale text in place is
+required before approval; until then this remains an unresolved
+documentation-integrity risk. *Maps to D1, D12.*
+
+## 6. Per-document application summary
+
+| Document | Canonical model applied? | Key sections checked | Open items |
+|---|---|---|---|
+| Spec | Yes in §5.3/§13.2; generic prose and stale text elsewhere | §1.1–1.3, §4.3, §4.8.4, §5.1–5.6, §7.1, §9, §11–13 | U-01, U-02, U-04–U-11, U-15, U-16, U-18 |
+| DB Review | Yes, restates §5.3 faithfully | §2 (roles/RLS), §3 (denominator/grants), §4 (jobs), §5 (backup), §6 (pool) | U-06–U-08, U-15 (inherits Spec gaps; adds none of its own except generic "Worker claim" §4) |
+| SecOps | Yes in §12.2; generic "worker claims" §7, "application/worker roles" §6/§9 | §1, §5, §6, §7, §9, §12.2–12.3 | U-07, U-08, U-11, U-12, U-16 |
+| API | Terminology only (footer); no DB-role assignment in contract body | §3.1–3.4, §4, §5, §8, §10.1, §14, §15 | U-01–U-03, U-14, U-15, U-18 |
+| Acceptance | Partially; DB-01…DB-04/XT/SU/JB/AD rows, generic role wording | DB-02/03/04, AD-01, JB-01/02, SU-03, RT-01 | U-12 (and therefore U-02/U-06/U-08 unverified) |
+| Traceability | Partially; F1/F11 rows omit canonical sources | F1, F5, F11, closing inventory row | U-13 |
+| OD Register | Footer reference only; D8/D12 carry the substance unnamed | D7, D8, D12, D18–D22 rows; header gates | U-17 (remedied as proposal in v2.5.2.2 register) |
+| Founder Checklist | "Per-surface DB roles" only, unnamed | Act 1, gate lists, staffing | U-17 (remedied as proposal in v2.5.2.2 checklist) |
+| Audit | Consistent; F11 "single app role" is historical finding language | §3 F11, §4, §6 scores, §7 inventory | U-13 (nine vs ten files) |
+| Unification Report | Defines the yardstick with Spec §5.3; verification list exceeds Acceptance | All sections | U-12 (its required tests are not all in Acceptance); U-01/U-02 not addressed |
+
+## 7. What must happen before the role model can be approved
+
+1. Amendment text dispositioning U-01…U-18 (assign every surface/job/write
+   path a role; publish the grant inventory or an explicit pre-code gate
+   that produces it for founder approval; fix U-13/U-14 inventories/mappings;
+   clean stale text per U-18).
+2. Founder decisions under D12 (roles/grants/matrix/severity/reviewer) and
+   D8 (RLS residual risk or funded stronger isolation), plus the mapped
+   D-items per U-item — recorded in the Updated Open Decisions Register,
+   all currently OPEN.
+3. Acceptance rows evidencing the Unification Report's required
+   verification, on a named release candidate with real PostgreSQL and real
+   roles — future evidence, none claimed here.
+
+> **DRAFT NOT APPROVED — NO CODE — NO SQL — NO IMPLEMENTATION — FOUNDER APPROVAL REQUIRED.**

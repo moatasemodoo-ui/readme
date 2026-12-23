@@ -1,0 +1,113 @@
+# v2.5.2.2 Founder Review Checklist
+
+> **DRAFT NOT APPROVED — NO CODE — NO SQL — NO IMPLEMENTATION — FOUNDER APPROVAL REQUIRED.**
+
+Nothing is pre-checked. Silence is not approval. Approval of one act does
+not approve another. Founder names are recorded by the founders at signing;
+none is assumed. This checklist supplements
+`../v2.5.2/V2.5.2_FOUNDER_APPROVAL_CHECKLIST.md` with the canonical 11-role
+approval gates from `V2.5.2.2_CROSS_DOCUMENT_CONSISTENCY_REPORT.md` and
+`V2.5.2.2_UPDATED_OPEN_DECISIONS_REGISTER.md` (RM-1…RM-12, all OPEN,
+mapped to D8/D12 and related D-items). Checking a box requires the evidence
+named beside it; a checked box without evidence is not approval.
+
+Canonical model under review (Spec §5.3): `erp_owner` (NOLOGIN),
+`erp_migrate`, `erp_identity_svc`, `erp_tenant_app`, `erp_platform_app`,
+`erp_support_ro`, `erp_job_claimer`, `erp_worker_tenant`,
+`erp_worker_platform`, `erp_backup`, `erp_maintenance` (disabled by
+default). No generic `erp_app`/`erp_worker`.
+
+## Act 1 — Corrections and role model (proposal approval only)
+
+- [ ] C1–C5 residuals and F1–F29 corrections in Spec §13 / API §15 /
+      SecOps §12 approved or amended with amendment recorded: ____________
+- [ ] RLS wording discipline accepted: no zero-leakage/absolute claims;
+      D8 risk decision recorded separately (Act 1 does not close D8).
+- [ ] 45-table denominator approved or amended.
+- [ ] RM-1 Eleven-role list approved/amended (D12): ____________
+- [ ] RM-2 Session→role mapping incl. T0/challenge/token/health/bootstrap
+      command role approved/amended (D12/D18): ____________
+- [ ] RM-3 S-audit-append and S logout/end writing role decided (D12/D20/D22): ____________
+- [ ] RM-4 Concrete `erp_support_ro` SELECT allow-list approved, incl.
+      `GET /permissions` disposition (D20/D12): ____________
+- [ ] RM-5 `erp_platform_app` single-tenant control-plane inventory
+      approved (D12): ____________
+- [ ] RM-6 Pre-context identity mechanism and two-role request flow
+      approved (D12): ____________
+- [ ] RM-7 Job claim/execute assignment per job type approved, incl.
+      `platform_jobs` claiming and cleanup enumeration (D12): ____________
+- [ ] RM-8 Backup/maintenance mechanism under FORCE RLS approved
+      (D12/D13/D9): ____________
+- [ ] RM-9 SECURITY DEFINER decision recorded: zero functions, or
+      inventoried list approved (D12/D8): ____________
+- [ ] RM-10 Pool architecture (separate pools per role, per-role sizing,
+      multi-role request rules) approved (D12/D9/D16): ____________
+- [ ] RM-11 Grant inventory approved, or pre-code gate producing it for
+      founder approval recorded; rate-limit counter storage dispositioned
+      (D12): ____________
+- [ ] RM-12 Role acceptance/traceability completion approved: per-role
+      negative matrix, ten-document inventory, corrected API O→D mapping,
+      stale-text cleanup (D12/D1): ____________
+- [ ] Unresolved consistency items U-01…U-18 each dispositioned
+      (amendment text reference or explicit deferral with gate): ____________
+
+## Act 2 — Phase 1A scope and specification only
+
+- [ ] Closed scope C01–C19, first vertical slice and deferrals approved
+      (not whole architecture, ERP, sale or compliance).
+- [ ] Identity/session/MFA/support/download/deletion models approved or
+      amended.
+- [ ] Acceptance matrix RT/PM/DB/XT/AU/ST/SU/FI/AD/JB/BK/ID/DL/PR adopted
+      as evidence requirement, extended per RM-12 with per-role rows
+      (claimer-cannot-execute, worker-cannot-claim, session↔role mismatch,
+      migrate/backup/maintenance misuse, S write + S audit role).
+
+## Decisions by gate (all OPEN until checked with evidence)
+
+- [ ] B-code: D1 D2 D3 D4 D6 D7 D9(scope/duties) D10(mechanism) D11 D12
+      (incl. RM-1…RM-12 mechanism items) D14 D15 D16 D17 D18
+      D19(mechanism) D20 D21 D22 D23(mechanism) D25 D26
+      D27(agreement/field semantics)
+- [ ] B-pilot: D5 D8 D9(evidence) D12(reviewer) D13 D19(exercise)
+      D24(values) D27(pilot duties); RM-8 restore/backup exercise evidence
+      with real roles
+- [ ] B-delete: D10/D23/D24/D27 legal durations + separately approved
+      execution design (not Phase 1A)
+- [ ] B-sale: pricing/billing, pilot evidence, country compliance with
+      local review; no Yemen/Saudi claim before this gate
+
+## Staffing and external expertise
+
+- [ ] Third/fourth distinct Platform Admin or written quorum amendment
+      (D23); bootstrap/break-glass custodians named (D18/D19), incl.
+      `erp_maintenance` enablement custodian (RM-8).
+- [ ] Independent security/isolation reviewer engaged (D12), with the
+      11-role model, grant inventory and U-01…U-18 in review scope;
+      legal and accounting consultation owners/timing/evidence agreed (D27).
+- [ ] Capacity, budget, spending limit filled in by founders (D14): ____________
+- [ ] Minimum founder agreement IP/assets with legal input (D15): ____________
+
+## Act 3 — Implementation (separate, later)
+
+**Implementation: NO** until Act 1 + Act 2 signed, all B-code decisions
+(incl. RM-1…RM-12) checked with evidence, U-01…U-18 dispositioned,
+capacity/budget/agreement in place, and both founders sign below for the
+first vertical slice only. This does not authorize business modules, pilot,
+sale, compliance claims or final deletion execution. No code, SQL, or
+migration is authorized by Acts 1–2 alone.
+
+- [ ] Act 3 signed for first vertical slice only. Approved revision: ____________
+
+| Founder | Name (written by founder) | Acts approved (1/2/3) | Signature | Date |
+|---|---|---|---|---|
+| Founder 1 | ____________ | ______ | ____________ | ______ |
+| Founder 2 | ____________ | ______ | ____________ | ______ |
+
+Amendments/rejections: ______________________________________________________
+
+> **DRAFT NOT APPROVED — NO CODE — NO SQL — NO IMPLEMENTATION — FOUNDER APPROVAL REQUIRED.**
+>
+> PostgreSQL role terminology in this document follows the canonical model in
+> `../v2.5.2/PHASE_1A_ENGINEERING_SPECIFICATION_v2.5.2.md` §5.3. There is no
+> generic `erp_app`/`erp_worker`; D1–D27 and RM-1…RM-12 remain OPEN unless
+> explicitly decided elsewhere.

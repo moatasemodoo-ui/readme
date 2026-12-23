@@ -1,0 +1,548 @@
+# V2.5.2.2 Role Model — PostgreSQL Roles, Grants, Policies and Boundaries
+
+> **DRAFT NOT APPROVED — NO CODE — NO SQL — NO MIGRATIONS — NO IMPLEMENTATION — FOUNDER APPROVAL REQUIRED.**
+> This document proposes a role/grant/policy catalogue. It does not create roles, grant privileges, approve a design, or report any test result. Founder decisions **D1–D27 remain OPEN**; nothing here closes any of them.
+
+## 0. Status, sources and how to read this document
+
+- **Canonical source:** v2.5.2 engineering specification §5.3 (authoritative role model), read with §5.2 (table classes/policies), §5.4 (context lifecycle), §5.6 (RLS threat model), §4.3 (session types), §4.8.4 (support read-only), §13.1 (45-table denominator), §13.2 (pre-context paths) and §13.7 (jobs/outbox). Where this draft and §5.3 conflict, §5.3 governs and this draft must be corrected before approval.
+- **Companion:** `V2.5.2.2_ROLE_AND_PRIVILEGE_TEST_MATRIX.md` (test IDs prefixed CAT/NEG/SES/ESC/JOB/SUP/POOL/RLS/SPEC/POS). Every requirement below carries an exact section in this document (RM §) and at least one test ID in the companion (TM).
+- **Status legend — three different kinds of statement, never merged:**
+  - **PROPOSED** — a design proposal in this draft. Not approved, not built, not verified against a running database.
+  - **VERIFIED CONSISTENCY (document-only)** — checked by reading the v2.5.2 package while drafting: role names/count against §5.3, session mapping against §5.3/§4.3, and the 45-table arithmetic (PG 11 + ID 9 + T 13 + TC 4 + T* 8 = 45). This verifies documents agree with each other; it verifies nothing about any database.
+  - **TEST REQUIRING EXECUTION** — a test in the companion that can only be settled by running it against a real PostgreSQL with real roles and generated multi-tenant data. **No test in the companion has been run for this draft and no pass is claimed anywhere.**
+- **No generic roles:** there is no `erp_app` and no generic `erp_worker`. Any document, pool, credential or catalogue entry using those names is a defect (RM §1, test CAT-01).
+- **Wording discipline:** RLS plus role separation limits accidental missing predicates, wrong context and cross-surface access. It does **not** protect against SQL injection or compromise of the relevant login role. No absolute isolation claim is made (spec §5.6; D8 OPEN).
+
+## 1. Invariants (apply to every role)
+
+- **R-01 (RM §1 → TM CAT-01) PROPOSED:** Exactly the eleven canonical roles exist for this system: erp_owner, erp_migrate, erp_identity_svc, erp_tenant_app, erp_platform_app, erp_support_ro, erp_job_claimer, erp_worker_tenant, erp_worker_platform, erp_backup, erp_maintenance. No additional application role, no generic erp_app/erp_worker, no per-developer role.
+- **R-02 (RM §1 → TM CAT-02, SPEC-01, SPEC-04) PROPOSED:** erp_owner is NOLOGIN and owns the application schema and all Phase 1A objects. erp_maintenance login is disabled by default. Every other role logs in only from its own service/pool/tooling with its own credential; pools never fall back to another role.
+- **R-03 (RM §1 → TM CAT-03, CAT-04) PROPOSED:** No login role is a superuser and none has BYPASSRLS, CREATEROLE, CREATEDB or REPLICATION. No role holds grant option or admin option on anything. PUBLIC holds no privilege on the database, schema, tables, columns, functions or sequences beyond what PostgreSQL itself requires for catalogue visibility, and any such residue is inventoried.
+- **R-04 (RM §1 → TM CAT-05, ESC-01) PROPOSED:** Membership: the only membership in the whole model is the proposed erp_migrate → erp_owner switch path (RM §4.2). Every other direct, inherited or transitive membership — including membership in any predefined PostgreSQL role — is prohibited and fails the catalogue check.
+- **R-05 (RM §1 → TM CAT-06, ESC-08) PROPOSED:** Grants are per table, per column where sensitive, and per operation, from the written catalogue in RM §5–§6 checked against the live catalogue. Blanket all-tables grants, default-privilege grants to surface roles, and grants created outside migration change control are prohibited.
+- **R-06 (RM §1 → TM CAT-07, NEG matrix DDL column) PROPOSED:** Database access: each login role may connect only to the application database, only from the application/tooling tier network path approved for it, with no temporary-table creation right and no schema-creation right unless this catalogue explicitly says otherwise (it does not, for any surface/worker/support/claimer/backup role).
+- **R-07 (RM §1 → TM CAT-07, ESC-07) PROPOSED:** Schema access: usage only, for the roles and objects in RM §5. No role except erp_owner (via migration) creates, alters or drops schema objects, policies, triggers, indexes, views, functions, extensions or ownership.
+- **R-08 (RM §1 → TM NEG matrix, CAT-08) PROPOSED:** Audit tables are append-only for every application/worker role: insert (and, where the catalogue grants it, select) only; update and delete are denied by grant and by trigger. No normal-operation role rewrites audit history.
+- **R-09 (RM §1 → TM CAT-09, NEG matrix ID-SEC column) PROPOSED:** Secret columns (ID-SEC) are readable/writable only inside the named identity path that owns them. They never appear in tenant/platform/support/worker grants, exports, logs, audit payloads or job payloads in plaintext.
+- **R-10 (RM §1 → TM SES-01…SES-14) PROPOSED:** The database role is selected server-side from the authenticated session type or job type (RM §8–§9), never from a client-supplied tenant, company, session, permission code or header. API permission codes authorize the human action; they never select or elevate the PostgreSQL role.
+- **R-11 (RM §1 → TM RLS-01…RLS-08, POOL-01…POOL-10) PROPOSED:** Context (tenant/company/actor/membership/surface) is transaction-local, derived from the verified session or claimed job, validated before use, and absent context fails closed: zero rows on select, denial on write, never unrestricted access and never a cast error leaked to the client.
+- **R-12 (RM §1 → TM CAT-10, ESC-05, ESC-06) PROPOSED:** No SECURITY DEFINER function, no view, no rule and no trigger-based write path exists by default. Any exception is inventoried in RM §7 before build with owner, pinned search path, context validation, PUBLIC execute revoked, and grant to exactly one surface role.
+
+## 2. Protected resource classes and the 45-table denominator
+
+VERIFIED CONSISTENCY (document-only): spec §13.1 restates the denominator as 45 tables (the earlier 41 plus platform_permission_assignments, mfa_challenges, recovery_codes, platform_invitations). The class counts below sum to 45. ID-SEC, FUNC, DDL and ROLE are protected resource classes for the negative matrix; they are not additional tables.
+
+| Class | Name | Tables | Boundary |
+|---|---|---:|---|
+| PG | Platform-global | 11 | No tenant context; platform/service only. deletion_approvals carries a tenant reference but is never tenant-readable. |
+| ID | Global identity (non-secret columns) | 9 | Own-row / identity-service only. |
+| ID-SEC | Identity secret columns | — | Password hashes, session/token hashes, MFA secrets (encrypted), recovery-code hashes, challenge hashes, bootstrap-token hashes. A column class inside ID/PG-restricted tables, counted separately as a protected resource class, not as extra tables. |
+| T | Tenant | 13 | tenant_id mandatory; policy matches transaction-local tenant context. |
+| TC | Tenant+company | 4 | tenant_id and company_id mandatory; policy matches both contexts; composite foreign keys. |
+| T* | Explicit scope | 8 | Scope columns mandatory; policy matches surface + tenant + company scope exactly. Platform-surface rows are tenant-invisible. |
+| FUNC | Application functions/views/sequences/extensions | — | None by default in Phase 1A (see catalogue). |
+| DDL | Database/schema/object administration | — | Create/alter/drop objects, policies, triggers, indexes, extensions, ownership. |
+| ROLE | Role/grant administration | — | Membership, inheritance, role switching, grant/revoke, role attributes, passwords, connection limits. |
+
+### 2.1 Complete table catalogue (45) with role-access summary
+
+Access summary codes name roles with *any* proposed access to that table; the operation/column detail is RM §5 and the per-role text in RM §4. `owner` means erp_owner via migration only and is implicit on every row. `backup S` is implicit on every row (RM §4.10). A table with no register line, class, grant entry, policy entry and matrix cell is an incomplete gate (R-13, RM §2.1 → TM CAT-11).
+
+**Class PG (11 tables)**
+
+| # | Table | Proposed role access (besides owner-via-migration and backup S) |
+|---:|---|---|
+| 1 | `tenants` | platform_app S/I/U; tenant_app S own-row columns; identity_svc S status/name columns for context list (proposed, inventoried) |
+| 2 | `permissions` | platform_app S/I/U (catalogue maintenance); tenant_app S definitions; worker_tenant none |
+| 3 | `platform_audit_logs` | platform_app S/I; identity_svc I identity events; worker_platform I; worker_tenant I only inventoried events; never U/D |
+| 4 | `platform_jobs` | platform_app S/I create/cancel-transition; job_claimer S/U claim columns; worker_platform S/I/U claimed row |
+| 5 | `notification_templates` | platform_app S/I/U; worker_tenant S; worker_platform S |
+| 6 | `backup_catalog` | platform_app S; worker_platform S/I/U; backup tooling reads via backup S (catalogue write is platform worker/ops path) |
+| 7 | `restore_jobs` | platform_app S/I request; worker_platform S/U status; execution is owner/migration path into target |
+| 8 | `deletion_certificates` | none in Phase 1A (reserved; not created/populated/read by any route; retention/read policy OPEN D10/D24) |
+| 9 | `deletion_approvals` | platform_app S/I/U approval state only; never tenant/support/worker readable |
+| 10 | `platform_permission_assignments` | platform_app S/I/U with step-up/reason/audit at application layer; never tenant readable |
+| 11 | `platform_invitations` | platform_app S/I/U metadata (no token hash column); identity_svc S/U acceptance token-hash path only |
+
+**Class ID (9 tables)**
+
+| # | Table | Proposed role access (besides owner-via-migration and backup S) |
+|---:|---|---|
+| 12 | `users` | identity_svc S/I/U column-limited; tenant_app S member profile columns; platform_app S metadata columns; worker_tenant S recipient contact columns for claimed job |
+| 13 | `sessions` | identity_svc S/I/U/D own-session lifecycle; worker_platform D/U expired cleanup columns only; no surface role reads token hashes |
+| 14 | `platform_admins` | identity_svc S/I/U lifecycle; platform_app S metadata; no secret columns |
+| 15 | `password_reset_tokens` | identity_svc only (hash path); worker_platform D expired rows only where inventoried |
+| 16 | `login_attempts` | identity_svc S/I/U; platform_app S aggregated metadata only if inventoried (default: none) |
+| 17 | `mfa_factors` | identity_svc only (encrypted secret column); platform/tenant/support/worker none |
+| 18 | `platform_bootstrap_tokens` | identity_svc bootstrap path only; worker_platform D expired rows only where inventoried |
+| 19 | `mfa_challenges` | identity_svc only; worker_platform D expired rows only where inventoried |
+| 20 | `recovery_codes` | identity_svc only (hash path) |
+
+**Class T (13 tables)**
+
+| # | Table | Proposed role access (besides owner-via-migration and backup S) |
+|---:|---|---|
+| 21 | `companies` | tenant_app S/I/U in context; platform_app S/I/U provisioning/control-plane metadata for one tenant; support_ro S allow-listed; worker_tenant S scoped job need |
+| 22 | `memberships` | tenant_app S/I/U in context; identity_svc S own user_id context list; platform_app S/I/U provisioning/control-plane metadata; support_ro S conditional allow-listed |
+| 23 | `membership_roles` | tenant_app S/I/U in context; support_ro S conditional; worker_tenant S scoped job need |
+| 24 | `roles` | tenant_app S/I/U in context; support_ro S allow-listed |
+| 25 | `role_permissions` | tenant_app S/I/U in context; support_ro S allow-listed |
+| 26 | `tenant_entitlements` | tenant_app S in context; platform_app S/I/U single-tenant control plane; support_ro S conditional; worker_tenant S revalidation |
+| 27 | `tenant_limits` | tenant_app S in context; platform_app S/I/U single-tenant control plane; support_ro S conditional; worker_tenant S revalidation |
+| 28 | `tenant_lifecycle_events` | tenant_app S in context; platform_app S/I single-tenant control plane; worker_platform I/U inventoried transition only |
+| 29 | `support_access_grants` | tenant_app S/I/U lifecycle in context; platform_app S/I/U control plane for one tenant; worker_platform U expiry transition; support_ro none (grant state is revalidated by the application, not read as tenant data) |
+| 30 | `support_access_events` | tenant_app S in context; platform_app S/I control plane; support audit append is NOT a support_ro write (RM §11) |
+| 31 | `tenant_settings` | tenant_app S/I/U in context; support_ro S conditional only (excluded by default); platform_app none by default |
+| 32 | `data_deletion_jobs` | platform_app S/I/U preparation/approval state; tenant_app S own-tenant status columns; worker_tenant S/U claimed preparation job only; never deletion execution in Phase 1A |
+| 33 | `invitations` | tenant_app S/I/U in context (no token hash column); identity_svc S/U acceptance lookup path; worker_platform U/D cleanup state where inventoried |
+
+**Class TC (4 tables)**
+
+| # | Table | Proposed role access (besides owner-via-migration and backup S) |
+|---:|---|---|
+| 34 | `branches` | tenant_app S/I/U tenant+company context; support_ro S allow-listed; worker_tenant S scoped job need |
+| 35 | `membership_company_scopes` | tenant_app S/I/U tenant+company context; support_ro S conditional |
+| 36 | `membership_branch_scopes` | tenant_app S/I/U tenant+company context; support_ro S conditional |
+| 37 | `company_settings` | tenant_app S/I/U tenant+company context; support_ro S conditional only (excluded by default) |
+
+**Class T* (8 tables)**
+
+| # | Table | Proposed role access (besides owner-via-migration and backup S) |
+|---:|---|---|
+| 38 | `tenant_audit_logs` | tenant_app I + S audited read path in context; platform_app none by default (tenant-visible platform events are duplicated at write time by the writing path); support_ro S conditional only; worker_tenant I; never U/D |
+| 39 | `idempotency_keys` | tenant_app I/U/S tenant surface; platform_app I/U/S platform surface; identity_svc I/U/S identity surface; worker_platform D expired cleanup; surface+actor+scope policy (RM §6) |
+| 40 | `outbox_events` | tenant_app I tenant intent; platform_app I platform intent; identity_svc I identity intent; job_claimer S/U claim columns; worker_tenant S/U claimed tenant row; worker_platform S/U claimed platform row |
+| 41 | `background_jobs` | tenant_app I create + S own status + cancel transition; job_claimer S/U claim columns; worker_tenant S/U claimed row; platform_app S metadata for deletion preparation only |
+| 42 | `attachments` | tenant_app S/I/U scoped metadata; worker_tenant S/U claimed export/orphan/object-remove job; support_ro S metadata conditional only, never download; platform_app none by default |
+| 43 | `export_requests` | tenant_app S/I/U scoped; worker_tenant S/U claimed generation/expiry; platform_app S metadata for deletion preparation; support_ro S metadata conditional only, never create/download |
+| 44 | `notification_deliveries` | tenant_app S scoped status; worker_tenant S/I/U claimed delivery; platform_app S platform-surface status where inventoried |
+| 45 | `download_tokens` | tenant_app I/U own-actor issue/redemption state (hash column identity/tenant path only); worker_tenant U/D cleanup; worker_platform D expired cleanup; support_ro/platform_app/E/T0 none |
+
+Denominator check (document-only): 45 tables listed. Any 46th table, renamed table or reclassified table requires a register line, class, grant entry, policy entry and new matrix cells before build (R-13, RM §2.1 → TM CAT-11).
+
+## 3. Role catalogue (summary)
+
+| Role | Login | Purpose / service | Direct memberships | Inherited | Switch (SET ROLE) |
+|---|---|---|---|---|---|
+| `erp_owner` | NOLOGIN | Owns the application schema and every Phase 1A table/function object. Used only as the target of the controlled migration role switch; never a service, worker, interactive, backup or support identity. | none | none | target only, from erp_migrate |
+| `erp_migrate` | LOGIN (migration job only, short-lived credential) | Runs approved migrations and classified backfills after switching to erp_owner. No running service uses it. | erp_owner only (proposed switch-only, non-inheriting) | none before switch; owner rights only while switched | to erp_owner only, migration run only |
+| `erp_identity_svc` | LOGIN (identity service pool only) | Pre-context identity, unauthenticated identity surfaces, T0, E and MFA-challenge paths; narrow own-row identity operations. | none | none | none — must fail |
+| `erp_tenant_app` | LOGIN (tenant API pool only) | T-session tenant/company API under forced row-level security (RLS). | none | none | none — must fail |
+| `erp_platform_app` | LOGIN (platform API pool only) | P-session platform/control-plane API; explicitly inventoried single-tenant control-plane paths only. | none | none | none — must fail |
+| `erp_support_ro` | LOGIN (support read pool only) | S-session allow-listed tenant reads in a read-only transaction; SELECT-only. | none | none | none — must fail |
+| `erp_job_claimer` | LOGIN (scheduler/claimer pool only) | Claims/leases due job and outbox rows and returns claim metadata only; never executes payloads. | none | none | none — must fail |
+| `erp_worker_tenant` | LOGIN (tenant worker pool only) | Executes one claimed tenant job/outbox/export/mail unit at a time in its revalidated tenant context. | none | none | none — must fail |
+| `erp_worker_platform` | LOGIN (platform worker pool only) | Executes claimed platform jobs and explicitly inventoried control-plane housekeeping jobs. | none | none | none — must fail |
+| `erp_backup` | LOGIN (backup tooling only) | Reads the complete database for backup; restore is performed into a target environment through the owner/migration path, not by writing as erp_backup into production. | none | none | none — must fail |
+| `erp_maintenance` | LOGIN DISABLED by default (proposed: NOLOGIN until an approved emergency enablement) | Emergency, time-boxed, audited maintenance. Read first; any write requires an approved plan, expiry and audit. No permanent developer grant. | none | none | none — must fail |
+
+## 4. Per-role detail
+
+For every role: login/purpose/service, direct and inherited memberships, database/schema/table/function privileges by resource class, RLS limits, role switching, and job create/claim/execute/modify rights. Privilege letters: S select, I insert, U update, D delete — always per-table/per-column as qualified; an unqualified class entry never means every table in the class.
+
+### 4.1 `erp_owner`
+
+- **Login / purpose / service (RM §4.1 → TM CAT-02, POS-OWNER):** NOLOGIN. Owns the application schema and every Phase 1A table/function object. Used only as the target of the controlled migration role switch; never a service, worker, interactive, backup or support identity.
+- **Memberships direct/inherited (RM §4.1 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited: none. It is the target of exactly one proposed membership (erp_migrate may switch to it). It is a member of no other role, including no predefined PostgreSQL role.
+- **Database/schema (RM §4.1 → TM CAT-07):** Owns the application database objects/schema; no connection is ever opened as this role.
+- **Role switching (RM §4.1 → TM ESC-02):** Cannot log in. Being switched to is allowed only from erp_migrate inside an approved migration run.
+- **RLS limits (RM §4.1 → TM RLS-01…RLS-08):** Owner can alter/disable policies and grants; forced RLS does not make owner safe. Therefore NOLOGIN and reachable only through the audited migration switch.
+- **Jobs — create / claim / execute / modify (RM §4.1 → TM JOB-01…JOB-12):** create: No (owner switch is migration only). Claim: No. Execute: No. Modify: Only classified backfill under migration change control.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | Owner (implicit, via migration switch only) |
+| ID (Global identity (non-secret columns)) | Owner (implicit, via migration switch only) |
+| ID-SEC (Identity secret columns) | Owner (implicit, via migration switch only) |
+| T (Tenant) | Owner (implicit, via migration switch only) |
+| TC (Tenant+company) | Owner (implicit, via migration switch only) |
+| T* (Explicit scope) | Owner (implicit, via migration switch only) |
+| FUNC (Application functions/views/sequences/extensions) | Owner (implicit, via migration switch only) |
+| DDL (Database/schema/object administration) | Owner (implicit, via migration switch only) |
+| ROLE (Role/grant administration) | Owner (implicit, via migration switch only) |
+
+### 4.2 `erp_migrate`
+
+- **Login / purpose / service (RM §4.2 → TM CAT-02, POS-MIGRATE):** LOGIN (migration job only, short-lived credential). Runs approved migrations and classified backfills after switching to erp_owner. No running service uses it.
+- **Memberships direct/inherited (RM §4.2 → TM CAT-05, ESC-01):** Direct membership: erp_owner only, proposed with switch allowed, inheritance off, admin off (exact membership-option mechanics depend on the pinned PostgreSQL version, D16 OPEN; if the version cannot express non-inheriting switch-only membership, this design must be re-approved, not silently weakened). Inherited rights: none before switching. Member of nothing else.
+- **Database/schema (RM §4.2 → TM CAT-07):** Connect to the application database only during an approved migration/emergency window from the approved operator path; schema usage only in its own identity; object rights exist only as erp_owner while switched (migrate) or under the approved emergency grant set (maintenance).
+- **Role switching (RM §4.2 → TM ESC-02):** May switch only to erp_owner, only inside the migration run, and must switch back / disconnect at the end. Switching to any other role is prohibited and must fail.
+- **RLS limits (RM §4.2 → TM RLS-01…RLS-08):** No direct table rights; after switching to erp_owner it is outside RLS protection in effect (owner powers). Migration window, credential lifetime and change record are the controls.
+- **Jobs — create / claim / execute / modify (RM §4.2 → TM JOB-01…JOB-12):** create: No business jobs; migration run record only. Claim: No. Execute: No. Modify: Classified backfill only, as erp_owner, under migration change control.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | None directly; owner rights only after approved switch to erp_owner |
+| ID (Global identity (non-secret columns)) | None directly; owner rights only after approved switch to erp_owner |
+| ID-SEC (Identity secret columns) | None directly; owner rights only after approved switch to erp_owner |
+| T (Tenant) | None directly; owner rights only after approved switch to erp_owner |
+| TC (Tenant+company) | None directly; owner rights only after approved switch to erp_owner |
+| T* (Explicit scope) | None directly; owner rights only after approved switch to erp_owner |
+| FUNC (Application functions/views/sequences/extensions) | None directly; owner rights only after approved switch to erp_owner |
+| DDL (Database/schema/object administration) | None directly; owner rights only after approved switch to erp_owner |
+| ROLE (Role/grant administration) | None directly; owner rights only after approved switch to erp_owner |
+
+### 4.3 `erp_identity_svc`
+
+- **Login / purpose / service (RM §4.3 → TM CAT-02, POS-IDENTITY):** LOGIN (identity service pool only). Pre-context identity, unauthenticated identity surfaces, T0, E and MFA-challenge paths; narrow own-row identity operations.
+- **Memberships direct/inherited (RM §4.3 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.3 → TM CAT-07):** Connect to the application database only, from its approved tier/tooling path only; schema usage only; no temporary-table creation, no schema creation, no object creation/alteration/drop.
+- **Role switching (RM §4.3 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.3 → TM RLS-01…RLS-08):** Pre-context paths cannot rely on tenant context. Protection is column grants + own-row/hash-lookup policies + application rate limits. RLS does not stop enumeration if the identity service itself is compromised; blast radius is identity data.
+- **Jobs — create / claim / execute / modify (RM §4.3 → TM JOB-01…JOB-12):** create: Yes: identity mail outbox intent only. Claim: No. Execute: No. Modify: No (cannot alter, cancel, retry or requeue jobs).
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | S/U column-limited on platform_invitations acceptance path only; I on platform_audit_logs (identity events); no other PG |
+| ID (Global identity (non-secret columns)) | S/I/U column-limited own-row and pre-context hash-lookup paths; D only for expired/consumed identity artefacts where inventoried |
+| ID-SEC (Identity secret columns) | S/U hash/secret columns only inside the named identity path that owns them; never bulk export |
+| T (Tenant) | S column-limited memberships (own user_id, context list) and invitations acceptance lookup only; no business T access |
+| TC (Tenant+company) | None |
+| T* (Explicit scope) | I outbox_events (identity mail intent, scoped) and I/U idempotency_keys platform/identity surface only; no other T* |
+| FUNC (Application functions/views/sequences/extensions) | None |
+| DDL (Database/schema/object administration) | None |
+| ROLE (Role/grant administration) | None |
+
+### 4.4 `erp_tenant_app`
+
+- **Login / purpose / service (RM §4.4 → TM CAT-02, POS-TENANT):** LOGIN (tenant API pool only). T-session tenant/company API under forced row-level security (RLS).
+- **Memberships direct/inherited (RM §4.4 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.4 → TM CAT-07):** Connect to the application database only, from its approved tier/tooling path only; schema usage only; no temporary-table creation, no schema creation, no object creation/alteration/drop.
+- **Role switching (RM §4.4 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.4 → TM RLS-01…RLS-08):** Forced RLS on T/TC/T* with transaction-local tenant/company context. RLS stops forgotten predicates and accidental wrong context; it does not stop injected SQL or a leaked credential, which can set context tenant by tenant (residual risk, D8 OPEN).
+- **Jobs — create / claim / execute / modify (RM §4.4 → TM JOB-01…JOB-12):** create: Yes: tenant background_jobs/outbox_events for its own tenant context. Claim: No. Execute: No. Modify: Cancel own export/job only through an inventoried status transition; never payload, lease, attempt or another tenant's job.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | S permissions definitions and own tenants row (status/name columns) only; no other PG |
+| ID (Global identity (non-secret columns)) | S column-limited users profile of members in context; no sessions/platform_admins/token tables |
+| ID-SEC (Identity secret columns) | None |
+| T (Tenant) | S/I/U per-table inventory in tenant context; D only where a table's register line explicitly allows it (default: archive/disable, no hard delete) |
+| TC (Tenant+company) | S/I/U per-table inventory in tenant+company context; D default none |
+| T* (Explicit scope) | S/I/U scoped inventory; tenant_audit_logs I only (no S/U/D except audited tenant audit read path S where granted, never U/D); download_tokens I/U own-actor redemption state only |
+| FUNC (Application functions/views/sequences/extensions) | None |
+| DDL (Database/schema/object administration) | None |
+| ROLE (Role/grant administration) | None |
+
+### 4.5 `erp_platform_app`
+
+- **Login / purpose / service (RM §4.5 → TM CAT-02, POS-PLATFORM):** LOGIN (platform API pool only). P-session platform/control-plane API; explicitly inventoried single-tenant control-plane paths only.
+- **Memberships direct/inherited (RM §4.5 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.5 → TM CAT-07):** Connect to the application database only, from its approved tier/tooling path only; schema usage only; no temporary-table creation, no schema creation, no object creation/alteration/drop.
+- **Role switching (RM §4.5 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.5 → TM RLS-01…RLS-08):** PG tables have no tenant policy; protection is grants + platform authorization. Single-tenant control-plane T access must set that one tenant's context so the same T policies apply; there is no platform-wide tenant scan.
+- **Jobs — create / claim / execute / modify (RM §4.5 → TM JOB-01…JOB-12):** create: Yes: platform_jobs and platform outbox notices; tenant deletion-preparation job for one authorized tenant. Claim: No. Execute: No. Modify: Cancel platform job only through inventoried transition; never lease/attempt/payload of a claimed job.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | S/I/U per-table inventory; platform_audit_logs S+I only (never U/D); deletion_certificates none in Phase 1A (reserved, not created/populated/read by any route); D default none |
+| ID (Global identity (non-secret columns)) | S column-limited platform_admins/users metadata for admin lifecycle; no session/token secret columns |
+| ID-SEC (Identity secret columns) | None (invitation/bootstrap/reset/MFA secrets are identity-path only) |
+| T (Tenant) | S/I/U only inventoried single-tenant control-plane rows (support grants/events, entitlements, limits, lifecycle events, data_deletion_jobs, provisioning companies/memberships metadata) after platform authorization and with that one tenant as context; no general tenant business access |
+| TC (Tenant+company) | None by default; S metadata only if a named control-plane path is inventoried (default deny) |
+| T* (Explicit scope) | I outbox_events (platform notices), I/U idempotency_keys platform surface, S export_requests metadata for deletion preparation only; no attachments/download_tokens content access |
+| FUNC (Application functions/views/sequences/extensions) | None |
+| DDL (Database/schema/object administration) | None |
+| ROLE (Role/grant administration) | None |
+
+### 4.6 `erp_support_ro`
+
+- **Login / purpose / service (RM §4.6 → TM CAT-02, POS-SUPPORT):** LOGIN (support read pool only). S-session allow-listed tenant reads in a read-only transaction; SELECT-only.
+- **Memberships direct/inherited (RM §4.6 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.6 → TM CAT-07):** Connect to the application database only, from its approved tier/tooling path only; schema usage only; no temporary-table creation, no schema creation, no object creation/alteration/drop.
+- **Role switching (RM §4.6 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.6 → TM RLS-01…RLS-08):** Same T/TC/T* policies as tenant reads plus SELECT-only grants plus read-only transaction plus per-request grant revalidation. RLS alone does not know the grant's permission subset or conditional tables; the application allow-list and column grants carry that boundary.
+- **Jobs — create / claim / execute / modify (RM §4.6 → TM JOB-01…JOB-12):** create: No. Claim: No. Execute: No. Modify: No.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | None |
+| ID (Global identity (non-secret columns)) | None |
+| ID-SEC (Identity secret columns) | None |
+| T (Tenant) | S allow-listed tables/columns only, in grant tenant context, conditional tables only when named in the grant |
+| TC (Tenant+company) | S allow-listed only, in grant tenant+company context |
+| T* (Explicit scope) | S allow-listed metadata only where named in the grant; never download_tokens, never export creation/download |
+| FUNC (Application functions/views/sequences/extensions) | None |
+| DDL (Database/schema/object administration) | None |
+| ROLE (Role/grant administration) | None |
+
+### 4.7 `erp_job_claimer`
+
+- **Login / purpose / service (RM §4.7 → TM CAT-02, POS-CLAIMER):** LOGIN (scheduler/claimer pool only). Claims/leases due job and outbox rows and returns claim metadata only; never executes payloads.
+- **Memberships direct/inherited (RM §4.7 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.7 → TM CAT-07):** Connect to the application database only, from its approved tier/tooling path only; schema usage only; no temporary-table creation, no schema creation, no object creation/alteration/drop.
+- **Role switching (RM §4.7 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.7 → TM RLS-01…RLS-08):** Claim policies must let it see due rows across tenants, so RLS is deliberately not a tenant boundary for claim columns. Column grants (no payload) and lease-only update columns are the boundary; a compromised claimer can starve/lease jobs but must not read payloads or execute.
+- **Jobs — create / claim / execute / modify (RM §4.7 → TM JOB-01…JOB-12):** create: No (recurring enqueue is a platform-worker/scheduler application act under its own inventoried path, not a claimer right). Claim: Yes: lease due rows, claim metadata only. Execute: No. Modify: Lease fields only (claim, heartbeat of its own lease where inventoried, release on claim failure); never payload, result, cancellation or dead-letter decision.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | S/U claim columns only on platform_jobs (due-state, lease, attempt); no payload columns |
+| ID (Global identity (non-secret columns)) | None |
+| ID-SEC (Identity secret columns) | None |
+| T (Tenant) | None |
+| TC (Tenant+company) | None |
+| T* (Explicit scope) | S/U claim columns only on background_jobs and outbox_events (due-state, lease, attempt, type, context identifiers); no payload columns |
+| FUNC (Application functions/views/sequences/extensions) | None |
+| DDL (Database/schema/object administration) | None |
+| ROLE (Role/grant administration) | None |
+
+### 4.8 `erp_worker_tenant`
+
+- **Login / purpose / service (RM §4.8 → TM CAT-02, POS-WTENANT):** LOGIN (tenant worker pool only). Executes one claimed tenant job/outbox/export/mail unit at a time in its revalidated tenant context.
+- **Memberships direct/inherited (RM §4.8 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.8 → TM CAT-07):** Connect to the application database only, from its approved tier/tooling path only; schema usage only; no temporary-table creation, no schema creation, no object creation/alteration/drop.
+- **Role switching (RM §4.8 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.8 → TM RLS-01…RLS-08):** Same forced RLS as erp_tenant_app, context taken only from the claimed row after revalidation. A forged payload must fail revalidation and dead-letter; RLS does not authenticate the payload.
+- **Jobs — create / claim / execute / modify (RM §4.8 → TM JOB-01…JOB-12):** create: Yes: follow-up tenant jobs/outbox intents inside the claimed tenant context only. Claim: No. Execute: Yes: claimed tenant job/outbox/export/mail only, after revalidation. Modify: Claimed row only: progress/result/retry/dead-letter state with lease proof; never another row, lease ownership, payload context or job type.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | S notification_templates (rendering definitions) only; I platform_audit_logs only for inventoried tenant-job platform events, otherwise none |
+| ID (Global identity (non-secret columns)) | S column-limited users contact columns for claimed mail/export recipient only; no session/token tables |
+| ID-SEC (Identity secret columns) | None (mail tokens are generated at send time and only their hash is stored through the owning identity/tenant path named in the job inventory) |
+| T (Tenant) | S/I/U scoped inventory needed by the claimed job type, in the claimed tenant context; support_access_grants/events U only for expiry/end transitions of that tenant |
+| TC (Tenant+company) | S/I/U scoped inventory needed by the claimed job type, in claimed tenant+company context |
+| T* (Explicit scope) | S/I/U claimed background_jobs/outbox_events row and scoped export/attachment/notification/download-token cleanup rows; tenant_audit_logs I only; no claim/lease of unclaimed rows |
+| FUNC (Application functions/views/sequences/extensions) | None |
+| DDL (Database/schema/object administration) | None |
+| ROLE (Role/grant administration) | None |
+
+### 4.9 `erp_worker_platform`
+
+- **Login / purpose / service (RM §4.9 → TM CAT-02, POS-WPLATFORM):** LOGIN (platform worker pool only). Executes claimed platform jobs and explicitly inventoried control-plane housekeeping jobs.
+- **Memberships direct/inherited (RM §4.9 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.9 → TM CAT-07):** Connect to the application database only, from its approved tier/tooling path only; schema usage only; no temporary-table creation, no schema creation, no object creation/alteration/drop.
+- **Role switching (RM §4.9 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.9 → TM RLS-01…RLS-08):** PG/platform jobs have no tenant policy; inventoried control-plane T/T* transitions set the claimed job's single tenant context where a tenant policy exists. No general tenant scan.
+- **Jobs — create / claim / execute / modify (RM §4.9 → TM JOB-01…JOB-12):** create: Yes: follow-up platform jobs and idempotent recurring enqueue by period key where inventoried. Claim: No. Execute: Yes: claimed platform/control-plane job only, after revalidation. Modify: Claimed row only: progress/result/retry/dead-letter state with lease proof; never tenant payload execution.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | S/I/U platform_jobs claimed row, backup_catalog, restore_jobs status, notification_templates S; platform_audit_logs I only |
+| ID (Global identity (non-secret columns)) | D/U expired sessions, challenges, reset/bootstrap artefacts only where the named cleanup job inventory allows; no secret-column reads beyond expiry/state columns |
+| ID-SEC (Identity secret columns) | None |
+| T (Tenant) | U only inventoried control-plane transitions (support grant expiry, lifecycle transition, invitation cleanup state) for the claimed job's tenant; no tenant business reads |
+| TC (Tenant+company) | None by default |
+| T* (Explicit scope) | U/D expired download_tokens and idempotency cleanup rows, S/U outbox platform-surface rows where inventoried; no tenant payload execution |
+| FUNC (Application functions/views/sequences/extensions) | None |
+| DDL (Database/schema/object administration) | None |
+| ROLE (Role/grant administration) | None |
+
+### 4.10 `erp_backup`
+
+- **Login / purpose / service (RM §4.10 → TM CAT-02, POS-BACKUP):** LOGIN (backup tooling only). Reads the complete database for backup; restore is performed into a target environment through the owner/migration path, not by writing as erp_backup into production.
+- **Memberships direct/inherited (RM §4.10 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.10 → TM CAT-07):** Connect to the application database only, from its approved tier/tooling path only; schema usage only; no temporary-table creation, no schema creation, no object creation/alteration/drop.
+- **Role switching (RM §4.10 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.10 → TM RLS-01…RLS-08):** Backup completeness requires reading every row despite forced RLS. Proposed mechanism: backup-only permissive SELECT policies for erp_backup (no BYPASSRLS attribute, no writes). This is a deliberate, inventoried exception; credential/network controls carry the risk (D12/D13 OPEN).
+- **Jobs — create / claim / execute / modify (RM §4.10 → TM JOB-01…JOB-12):** create: No (backup schedule record is written by platform worker/ops path, not by erp_backup). Claim: No. Execute: No. Modify: No.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | S all (backup completeness) |
+| ID (Global identity (non-secret columns)) | S all (backup completeness) |
+| ID-SEC (Identity secret columns) | S as stored ciphertext/hash only, inside the backup artefact; never interactive read |
+| T (Tenant) | S all (backup completeness, via backup-only policy) |
+| TC (Tenant+company) | S all (backup completeness, via backup-only policy) |
+| T* (Explicit scope) | S all (backup completeness, via backup-only policy) |
+| FUNC (Application functions/views/sequences/extensions) | None (catalogue metadata read for backup only) |
+| DDL (Database/schema/object administration) | None in production; restore target creation is owner/migration path |
+| ROLE (Role/grant administration) | None |
+
+### 4.11 `erp_maintenance`
+
+- **Login / purpose / service (RM §4.11 → TM CAT-02, POS-MAINT):** LOGIN DISABLED by default (proposed: NOLOGIN until an approved emergency enablement). Emergency, time-boxed, audited maintenance. Read first; any write requires an approved plan, expiry and audit. No permanent developer grant.
+- **Memberships direct/inherited (RM §4.11 → TM CAT-05, ESC-01):** Direct memberships: none. Inherited memberships: none. Member of no surface role, no owner role and no predefined PostgreSQL role. Nobody is a member of it except, where applicable, nobody at all: application/worker identities connect directly as this role.
+- **Database/schema (RM §4.11 → TM CAT-07):** Connect to the application database only during an approved migration/emergency window from the approved operator path; schema usage only in its own identity; object rights exist only as erp_owner while switched (migrate) or under the approved emergency grant set (maintenance).
+- **Role switching (RM §4.11 → TM ESC-02):** Role switching to any role (including erp_owner and every surface/worker role) is prohibited and must fail. Session role and current role must remain this role for the whole connection.
+- **RLS limits (RM §4.11 → TM RLS-01…RLS-08):** No standing grants, so RLS is not the control; disabled login + per-incident grant set + expiry + audit are. Any emergency grant that includes T/TC/T* must state whether tenant context policies apply or a named exception policy is temporarily created and removed.
+- **Jobs — create / claim / execute / modify (RM §4.11 → TM JOB-01…JOB-12):** create: No standing right; emergency plan only. Claim: No. Execute: No. Modify: Emergency plan only, audited, time-boxed.
+
+| Resource class | Proposed privileges |
+|---|---|
+| PG (Platform-global) | None standing; emergency grant set per approved incident only |
+| ID (Global identity (non-secret columns)) | None standing |
+| ID-SEC (Identity secret columns) | None standing; secret columns excluded unless the approved plan names them and founders/custodians approve |
+| T (Tenant) | None standing |
+| TC (Tenant+company) | None standing |
+| T* (Explicit scope) | None standing |
+| FUNC (Application functions/views/sequences/extensions) | None standing |
+| DDL (Database/schema/object administration) | None standing; only under approved emergency plan |
+| ROLE (Role/grant administration) | None; cannot enable itself or grant itself anything |
+
+## 5. Grant catalogue (role × resource class)
+
+This matrix is the catalogue the live database is diffed against (R-05). `—` means no privilege. Detail and column qualifications are in RM §4; a cell here never widens RM §4.
+
+| Role | PG | ID | ID-SEC | T | TC | T* | FUNC | DDL | ROLE |
+|---|---|---|---|---|---|---|---|---|---|
+| `erp_owner` | Owner* | Owner* | Owner* | Owner* | Owner* | Owner* | Owner* | Owner* | Owner* |
+| `erp_migrate` | —† | —† | —† | —† | —† | —† | —† | —† | —† |
+| `erp_identity_svc` | narrow | S/I/U narrow | own path | S narrow | — | I narrow | — | — | — |
+| `erp_tenant_app` | S narrow | S narrow | — | S/I/U | S/I/U | S/I/U scoped | — | — | — |
+| `erp_platform_app` | S/I/U | S narrow | — | control-plane | —‡ | I narrow | — | — | — |
+| `erp_support_ro` | — | — | — | S allow-list | S allow-list | S allow-list | — | — | — |
+| `erp_job_claimer` | S/U claim cols | — | — | — | — | S/U claim cols | — | — | — |
+| `erp_worker_tenant` | S/I narrow | S narrow | — | S/I/U scoped | S/I/U scoped | S/I/U claimed | — | — | — |
+| `erp_worker_platform` | S/I/U | D/U cleanup | — | U control-plane | —‡ | U/D cleanup | — | — | — |
+| `erp_backup` | S | S | S stored form | S | S | S | — | — | — |
+| `erp_maintenance` | — standing | — standing | — standing | — standing | — standing | — standing | — standing | — standing | — standing |
+
+\* Owner rights are implicit and reachable only through the migration switch. † erp_migrate holds no direct table privilege; rights exist only while switched to erp_owner. ‡ Default deny; a named control-plane exception must be added to RM §4/§6 and the matrix before build, never granted silently.
+
+Grant rules (each PROPOSED):
+- **R-14 (RM §5 → TM CAT-04, CAT-06, ESC-08):** No grant option, no admin option, no PUBLIC grant, no blanket all-tables/all-functions grant, and no default-privilege rule that grants future objects to any surface/worker/support/claimer/backup role. Future objects start with owner-only access and gain grants only through a catalogue amendment in migration change control.
+- **R-15 (RM §5 → TM CAT-09):** Column grants are mandatory for ID-SEC, token-hash, lease, claim, payload and audit tables: a role that needs three columns gets three columns. Table-level grant on a table containing secret/payload columns is a catalogue defect unless every column is named in RM §4 for that role.
+- **R-16 (RM §5 → TM NEG matrix, JOB-11):** Delete is denied by default on every class. Each delete right in RM §4 (expiry/cleanup artefacts) names the table, the job/path and the state condition; tenant business data is archived/disabled, not hard-deleted, in normal paths. Final tenant deletion execution does not exist in Phase 1A for any role.
+- **R-17 (RM §5 → TM SPEC-04, CAT-12):** Revocation is part of the catalogue: disabling a service, rotating a credential, ending an emergency enablement or removing a grant exception must terminate existing sessions of that role and be verified in the catalogue, not assumed from the change record.
+
+## 6. Policy catalogue (RLS by class and role)
+
+PROPOSED policy shape; exact predicate wording is an implementation artefact that must be reviewed against this catalogue before build. Policies are permissive only where listed; absence of a policy for a role on a forced-RLS table means no rows. Restrictive policies, if ever added, are inventoried here before build.
+
+| Class | RLS | Proposed policies (role → predicate intent) |
+|---|---|---|
+| PG | Not tenant-RLS (platform-global); grants are the boundary, plus audit append-only trigger | platform_app per RM §4.5; identity_svc only platform_invitations acceptance + platform_audit insert; job_claimer claim columns on platform_jobs; worker_platform claimed platform_jobs/backup/restore status; backup select. Tenant/support/E/T0/challenge roles: no policy and no grant. |
+| ID | Own-row policies where read through application roles; pre-context hash-lookup exceptions inventoried per table | identity_svc own-row + named pre-context lookup (email hash, session/token/challenge hash) with column grants; tenant_app/platform_app/worker_tenant column-limited metadata reads only where RM §4 grants them; worker_platform expiry-cleanup state columns only; support_ro/claimer none. |
+| ID-SEC | Column grants are the primary boundary; policies never widen secret-column access | identity_svc owning path only; backup stored-form select only; every other role: no grant on the column, regardless of row policy. |
+| T | Enabled + FORCED | tenant_app/worker_tenant/support_ro: tenant context matches row tenant (support additionally bounded by grant allow-list at application layer). platform_app: same tenant-context predicate, context set to the one authorized tenant for control-plane rows only. identity_svc: own-user membership/invitation lookup exceptions only. worker_platform: claimed-job single-tenant control-plane transitions only. backup: backup-only select policy. claimer: none. |
+| TC | Enabled + FORCED | tenant_app/worker_tenant/support_ro: tenant and company contexts both match. platform_app/worker_platform/identity_svc/claimer: none by default. backup: backup-only select policy. |
+| T* | Enabled + FORCED | Surface + tenant + company scope match exactly; platform-surface rows are tenant-invisible and tenant-surface rows are platform-invisible except inventoried metadata paths. idempotency_keys additionally match surface and actor. download_tokens additionally match actor/session/resource/purpose at application layer. job_claimer: claim-column policy on background_jobs/outbox_events across tenants (deliberate, column-bounded). backup: backup-only select policy. |
+| FUNC/DDL/ROLE | Not applicable | No policy grants these; catalogue checks in TM CAT/ESC verify absence. |
+
+- **R-18 (RM §6 → TM RLS-01, RLS-02):** Missing, empty, malformed or contradictory context yields zero rows on select and denial on write for T/TC/T*; it never yields unrestricted access, a default tenant, or a client-visible cast error. Context values are validated as identifiers before being set.
+- **R-19 (RM §6 → TM RLS-03, SES-13):** A policy predicate may reference only transaction-local context set by the server from the verified session/claimed job. Client-supplied tenant/company/actor values are compared against context and rejected on mismatch; they never become context.
+- **R-20 (RM §6 → TM CAT-11):** Every forced-RLS table has a policy entry for every role in this catalogue — including an explicit 'no policy, no grant' entry — so a missing policy is a visible catalogue gap, not a silent default.
+
+## 7. Function, view, sequence and extension catalogue
+
+- **R-21 (RM §7 → TM CAT-10, ESC-05) PROPOSED:** Application functions in the application schema: **none by default**. The inventoried-exception table below starts empty. An exception row must exist before build and must name: function, owner (erp_owner), security mode, pinned search path, context validation performed, argument/result sensitivity, the single role granted execute, PUBLIC execute revoked, and its negative tests. A function not in this table must not exist; a function in this table granted to a second role is a defect.
+
+| Function | Owner | Security mode | Search path | Context validation | Execute granted to | Negative tests |
+|---|---|---|---|---|---|---|
+| *(none — empty by default)* | — | — | — | — | — | CAT-10, ESC-05 |
+
+- **R-22 (RM §7 → TM CAT-10, ESC-06) PROPOSED:** Views: **none in Phase 1A**. A later view requires classification, security-invoker behaviour, a grant entry and matrix cells before build. Materialized views are prohibited in Phase 1A because refresh is a write path and stored rows escape per-request context.
+- **R-23 (RM §7 → TM CAT-10) PROPOSED:** Sequences: **none expected** (server-generated UUID keys; no exposed global sequence identifier). Any sequence created by a future approved design is owned by erp_owner, granted usage/select/update only to the single named role, and inventoried here; sequence advancement is a write side effect and is therefore never granted to erp_support_ro.
+- **R-24 (RM §7 → TM ESC-07) PROPOSED:** Extensions, foreign-data wrappers/servers, event triggers, untrusted procedural languages and large-object write paths: **none by default**. Each requires founder-approved inventory (purpose, owner, roles that can use it, data-exit analysis) before installation; only erp_owner via migration installs anything, and no surface role can create or alter such objects.
+- **Built-in functions:** PostgreSQL catalogue/built-in functions reachable through PUBLIC are not application functions, but they are part of the attack surface. In particular, a session that can execute arbitrary SQL as a surface role can set transaction-local context values; that is the accepted-or-funded residual risk of spec §5.6 (D8 OPEN), recorded honestly and never presented as an RLS success (TM RLS-08). Dangerous built-in capabilities (file/program access, foreign connections, configuration change) must be unavailable to every non-owner role and are tested in TM ESC-07.
+- **Triggers:** audit append-only triggers and any status-transition trigger are owned by erp_owner, inventoried per table, and must not perform writes beyond rejecting the prohibited operation or maintaining the same row's derived state. A trigger that writes another table is an indirect-write path and requires the same inventory as a definer function (RM §11).
+
+## 8. Session-to-role mapping and mismatch rejection
+
+VERIFIED CONSISTENCY (document-only) with spec §5.3/§4.3. PROPOSED enforcement below.
+
+| Session / surface | Meaning | Database role (only) | Context carried | May reach |
+|---|---|---|---|---|
+| none (unauthenticated) | No session; login/recovery/invitation-acceptance entry points | `erp_identity_svc` | None | Narrow identity entry paths only; uniform responses; rate-limited |
+| MFA challenge | Password proven, second factor pending; not a session | `erp_identity_svc` | Challenge identifier only | Challenge completion only; every other route rejected |
+| E | Enrolment-only session; no context, no permissions | `erp_identity_svc` | Identity + enrolment purpose only | MFA enrol/confirm, logout, minimal enrolment-status; confirmation revokes E and issues no P/T session |
+| T0 | Tenant identity authenticated, no tenant/company context selected | `erp_identity_svc` | Identity only | Own identity, context list/selection, MFA self-service; no tenant data |
+| T | Tenant session with one tenant+company (+branch) context | `erp_tenant_app` | Tenant/company/membership/actor from verified session | Tenant routes per RBAC, entitlement and tenant status |
+| P | Platform Admin session, MFA completed, no tenant context | `erp_platform_app` | Platform identity only | Platform routes per platform permission; never tenant data directly, never support reads |
+| S | Support session under one active grant naming this operator | `erp_support_ro` | Grant + tenant (+company scope) + read-only permission intersection | Allow-listed reads only; no download/export/write/context switch |
+| Job claim | Scheduler claiming due work; no human session | `erp_job_claimer` | None (claim metadata only) | Lease due rows; return id/type/context identifiers/attempt only |
+| Tenant job execution | Claimed tenant work | `erp_worker_tenant` | Claimed row's tenant/company/scope after revalidation | That one job's effects only |
+| Platform job execution | Claimed platform/control-plane work | `erp_worker_platform` | Claimed platform job; single tenant only for inventoried control-plane transition | That one job's effects only |
+| Migration | Approved migration run; no human session | `erp_migrate → switch to erp_owner` | Change record | DDL/classified backfill only |
+| Backup | Backup tooling; no human session | `erp_backup` | None | Complete read for backup artefact only |
+| Maintenance | Emergency only; disabled by default | `erp_maintenance (disabled)` | Approved incident record | Nothing standing; per-incident grant set only |
+
+- **R-25 (RM §8 → TM SES-01…SES-14):** Mismatch rejection: a session type presented to a surface/pool/role that is not its mapped row above is rejected before business SQL, with no fallback to another pool or role and no data disclosure. This covers E, T0, challenge and none on T/P/S surfaces; T on P/S/identity-admin surfaces; P on T/S surfaces (support reads never use erp_platform_app); S on every non-allow-listed surface; and any human session on claimer/worker/migration/backup/maintenance paths.
+- **R-26 (RM §8 → TM SES-11, SES-12):** Cookie/record type is checked server-side on every request against the stored session record; distinct cookie names/path scopes per type; a cookie of one type never authenticates another surface, and swapping cookie values between types is a mismatch, not a conversion.
+- **R-27 (RM §8 → TM SES-09, SES-10):** Context switch (tenant/company), support start/end, enrolment confirmation and MFA completion each issue/revoke sessions as spec §4 defines; no session is upgraded in place (E never becomes P/T, T0 never silently gains a context, P never becomes S without an approved grant and a new S record, S never returns the operator to a previous tenant session).
+- **R-28 (RM §8 → TM SES-05, SES-06):** Simultaneous-session policy (D6 OPEN) does not change this mapping: whatever founders decide about coexistence, each request still runs under exactly the one mapped role for its session type, and hat-confusion (P credential used for tenant data or T credential for platform data) remains a mismatch rejection.
+
+## 9. Job lifecycle boundaries — claimer versus workers
+
+PROPOSED. Claiming and execution use different credentials and pools. The claimer is deliberately cross-tenant for claim columns only; workers are deliberately single-context for execution only. Neither side may do the other's job, and execution revalidates everything the claim merely asserted.
+
+| Lifecycle step | Who (database role) | Boundary |
+|---|---|---|
+| Create/enqueue | erp_tenant_app (tenant), erp_platform_app (platform), erp_identity_svc (identity mail intent), workers (follow-up in claimed context) | Payload carries tenant/company/scope/actor-or-system/idempotency key; creation never grants execution rights; support_ro and claimer create nothing. |
+| Claim/lease | erp_job_claimer only | Returns only id, type, context identifiers and attempt. No payload columns, no business reads, no result/cancellation/dead-letter writes. Lease is time-boxed; expired lease makes the row claimable again without extending any access expiry. |
+| Hand-off | Application scheduler (no extra database role) | Claim metadata plus lease proof passes to exactly one worker pool chosen by job surface: tenant → erp_worker_tenant, platform → erp_worker_platform. A tenant job handed to the platform worker (or vice versa) is rejected before effect. |
+| Revalidate (mandatory) | Executing worker, before any effect | Lease ownership/expiry, job type allow-list for that worker, tenant/company existence and belonging, tenant status, entitlement/limit, scope eligibility, actor/system authority, payload integrity and idempotency state are all rechecked against current data. Claim-time assertions are never trusted. |
+| Execute | erp_worker_tenant or erp_worker_platform only | One claimed context at a time, transaction-local context from the revalidated row, same RLS policies as the corresponding API role. No unscoped scan, no second tenant in the same transaction. |
+| Progress/heartbeat | Executing worker on its claimed row only | Lease proof required; heartbeat extends only its own lease, never another row's, and never extends grant/session/token/expiry semantics. |
+| Complete/retry/dead-letter | Executing worker on its claimed row only | Idempotent consumer semantics; bounded retry; poison/forged-context jobs dead-letter with alert and no partial effect. Claimer and API roles cannot mark success/failure. |
+| Cancel | Creating surface role through inventoried transition (tenant/platform app), before claim or by state rule | Cancellation never rewrites a claimed row's payload/lease; a worker that later revalidates a cancelled job performs no effect. |
+| Modify payload/context/type | Nobody | Payload, tenant/company/scope, job type and idempotency key are immutable after enqueue. Correction means cancel + new job, audited. |
+| Expiry/cleanup jobs | Worker of the owning surface | Housekeeping only: request-path expiry checks remain authoritative, so a delayed/failed cleanup job never extends access. Cleanup deletes/expires only the named artefact class and state. |
+| Deletion preparation job | erp_worker_tenant (claimed, one tenant) under platform-created preparation | Prepares export/inventory and reports; never deletes tenant data. No deletion-execution job type exists in Phase 1A for any role. |
+| Backup jobs | erp_worker_platform (schedule/catalogue/verify records); erp_backup (data read) | Worker never reads tenant payloads to 'help' backup; backup role never claims, executes or writes catalogue state. |
+
+- **R-29 (RM §9 → TM JOB-01, JOB-02):** Claimer-cannot-execute and worker-cannot-claim are grant-level facts, not conventions: claimer has no payload columns and no business-table grants; workers have no claim-column update on unclaimed rows and no due-row scan grant.
+- **R-30 (RM §9 → TM JOB-03…JOB-06):** Forged, missing, foreign or stale job context (tenant/company mismatch, suspended/retention tenant where the job type forbids it, revoked grant/session/token, archived company, actor no longer authorized) dead-letters or no-ops with alert per job-type rule, with zero business effect. Expiry jobs never resurrect or extend anything.
+- **R-31 (RM §9 → TM JOB-07, JOB-08):** At-least-once delivery is assumed: redelivery, worker kill mid-job, lease expiry during execution and duplicate claim attempts produce no duplicate external effect (mail token regenerated and prior revoked, export manifest idempotent, audit not duplicated beyond the defined attempt record).
+
+## 10. Escalation prohibitions
+
+- **R-32 (RM §10 → TM ESC-01, CAT-05):** Membership escalation: no role may grant membership in any role, add itself or another role to a group, or acquire a predefined PostgreSQL role. The single proposed erp_migrate→erp_owner membership is created only by migration/operator change control, with admin option off, and its removal/alteration is a catalogue-diff failure.
+- **R-33 (RM §10 → TM ESC-01, ESC-03):** Inheritance escalation: no role inherits another role's privileges. In particular erp_migrate inherits nothing before switching, and no surface/worker/support/claimer role inherits owner, platform, tenant or identity rights through any chain, however indirect.
+- **R-34 (RM §10 → TM ESC-02):** Role-switch escalation: switching to any role other than the single proposed migrate→owner path must fail, including switching to PUBLIC-equivalent states, to a surface role from a worker, or back-and-forth to shed audit/context state. Session role ≠ current role outside an approved migration run is an alertable catalogue/session defect.
+- **R-35 (RM §10 → TM ESC-05, ESC-06, SUP-06):** Definer escalation: no SECURITY DEFINER function, owner-owned view, rule or trigger may be used to write/read beyond the caller's catalogue entry. Inventoried exceptions (RM §7) validate context, pin search path, revoke PUBLIC execute and are granted to one role; support_ro is never granted a definer path that writes (RM §11).
+- **R-36 (RM §10 → TM ESC-04, ESC-08):** Grant escalation: no role holds grant option; no role can grant itself or another role table/column/function/schema/database privileges, alter its own attributes/password/connection limit, or change policy/trigger/ownership. Attempted self-grant is denied and audited in aggregate.
+- **R-37 (RM §10 → TM ESC-07, POOL-07…POOL-09):** Object escalation: no non-owner role creates tables/views/functions/extensions/foreign servers/event triggers, alters search path to shadow catalogue objects for another session, or uses temporary objects, prepared statements, advisory locks or listen/notify channels to carry state or authority across pooled requests (RM §12).
+- **R-38 (RM §10 → TM ESC-09, SPEC-05):** Credential escalation: a credential for one role never authenticates as another; pool configuration naming the wrong role, a fallback credential, or a shared credential across surfaces is a release-blocking defect. Credential leakage is treated as compromise of that role's whole grant surface (spec §5.6), triggering rotation and session termination, not merely a password change.
+
+## 11. Support read-only — indirect writes and the audit-append question
+
+PROPOSED, with one explicitly flagged consistency tension for founder decision under D12/D20:
+
+- **VERIFIED CONSISTENCY (document-only) tension:** spec §5.3 defines erp_support_ro as SELECT-only with no INSERT/UPDATE/DELETE, while spec §4.8.4 requires a support-access event/audit append in a separate short insert-only transaction before the data read is released. The specification does not name the database role for that append. Giving the append to erp_support_ro would contradict SELECT-only; giving it to a definer function would create a support-reachable write path.
+- **R-39 (RM §11 → TM SUP-01…SUP-08) PROPOSED resolution:** erp_support_ro holds **zero write privilege on every table, including audit/event tables**. The audit-before-read append is performed by the application on a separate pool as erp_platform_app through one fixed use case that can only append the support event/audit rows for the already-revalidated grant/operator/resource/result, before data release; if the append fails, the read is denied. The S request handler cannot choose event content beyond the fixed fields, cannot append arbitrary audit, and cannot reach tenant data through the platform pool. If founders instead choose a definer-function append, RM §7 inventory, single-role grant, context validation and TM SUP-06 negative tests are mandatory before build, and the SELECT-only wording must be amended honestly. **This choice is OPEN (D12/D20); neither option is approved by this draft.**
+- **R-40 (RM §11 → TM SUP-02…SUP-07) PROPOSED:** Indirect writes reachable from an S session are prohibited as a class, not case by case: triggers that write, definer functions, views with write rules, foreign-key cascades triggered by S, sequence advancement, audit/outbox/job enqueue by the support role, download-token mint/redeem, export creation, file/object writes, mail sending, cache warming that mutates shared state, settings/membership/role/grant lifecycle changes, and 'read' operations with side effects (last-accessed stamps, counters, lazy provisioning, auto-acceptance). Allow-listed S reads must be side-effect-free apart from the R-39 audit append.
+- **R-41 (RM §11 → TM SUP-03, SUP-04) PROPOSED:** Default S exclusions stand even where a grant is broad: settings and file metadata excluded by default; memberships, tenant audit, export metadata, tenant settings and entitlements only when explicitly named in the grant and visible to the tenant approver; download/export creation never grantable to S in Phase 1A. Conditional data requires both grant naming and column grants; either alone is insufficient.
+- Per-request revalidation (grant active/unexpired, named operator, tenant status, company scope, permission intersection) happens before the audit append and again immediately before data release; the residual time-of-check/time-of-use window is stated, not claimed away. Revocation/expiry/termination/operator disablement/retention entry denies the next S request.
+
+## 12. Connection pools — initialization, reset and leakage
+
+PROPOSED. Separate pools and credentials per login role; a pool never falls back to another role. External pooler choice and pooling mode are OPEN (D9/D16); the requirements below bind whichever pooler is chosen, and a pooler mode that cannot meet them must not be used for context-carrying roles.
+
+- **R-42 (RM §12 → TM POOL-01, POOL-02):** Initialization: every new pooled connection is verified before first use — authenticated role equals the pool's role, session role equals current role, no tenant/company/actor context is set, read-only state is off (except a dedicated support pool whose connections start read-only by transaction, never by leaked session state), search path is the pinned value, statement/lock/idle timeouts are the approved values, and application name identifies service+surface without secrets or tenant data.
+- **R-43 (RM §12 → TM POOL-03):** Checkout: context is set transaction-locally only, from the verified session/claimed job, after identifier validation. Session-level context setting is prohibited for tenant/company/actor/surface values. A checkout that finds pre-existing context, role switch, read-only residue or open transaction destroys the connection instead of cleaning it silently.
+- **R-44 (RM §12 → TM POOL-04…POOL-09):** Return/reset: a connection returns to the pool only after transaction end (commit or rollback) and verified reset of context values, role, read-only state, search path and timeouts. Prepared statements, temporary tables, advisory locks, listen channels, cursors/portals and notification state must not survive return; if reset cannot be proven for a connection, it is closed and replaced.
+- **R-45 (RM §12 → TM POOL-05, POOL-06):** Failure paths: rollback, statement timeout, query cancellation, client disconnect, worker kill and database error mid-transaction all leave the next user of that connection with no context, no role switch, no read-only residue in either direction (S read-only must not leak into a later write, and a prior write connection must never serve S), and no partial effect.
+- **R-46 (RM §12 → TM POOL-10):** Forced-sequence proof: the acceptance test drives one single connection through tenant A → tenant B → no context → rollback → timeout → cancellation → support read-only → tenant write attempt, asserting zero foreign rows and fail-closed behaviour at each step. Pool-average or fresh-connection-per-request testing does not satisfy this requirement.
+- **R-47 (RM §12 → TM POOL-02, POOL-10):** Pool sizing/timeouts are proposed design values until D9/D16 decide them; exhaustion fails closed with a uniform error and never borrows a connection from another role's pool, never queues a support read onto a write pool, and never reuses a migration/backup/maintenance connection for application traffic.
+
+## 13. Special paths — migration, backup, maintenance
+
+- **R-48 (RM §13 → TM SPEC-01, SPEC-02, CAT-11):** Migration: erp_migrate credential is short-lived, issued per approved run, audited, and disabled/rotated after the run. Migrations and classified backfills run switched to erp_owner; the run record names change, approver, start/end and catalogue diff. A migration that needs a new grant/policy/function/table updates RM §2/§5/§6/§7 and the matrix in the same change; an uncatalogued object fails CI. Migration never executes business jobs or serves API traffic.
+- **R-49 (RM §13 → TM SPEC-03, CAT-13):** Backup: erp_backup reads completely (including ID-SEC in stored form) through backup-only select policies and column-complete select grants, with no write, claim, execute, switch or interactive use. Backup completeness is proven by row-count/hash reconciliation against an owner-read snapshot in a disposable environment, not assumed from a successful backup exit code. Restore writes only into a target environment through the owner/migration path; restored sessions/tokens/grants/approvals are invalidated or revalidated before use. Whether backup-only policies (proposed here) versus another mechanism is adopted is OPEN under D12/D13; a BYPASSRLS backup role would contradict R-03 and requires explicit founder amendment, not silent adoption.
+- **R-50 (RM §13 → TM SPEC-04):** Maintenance: erp_maintenance is disabled by default with no standing table grants. Enablement requires an approved incident record (reason, operator, grant set, expiry, approver), read-first access, write only under the approved plan, automatic expiry/disablement, session termination on disable, and post-incident catalogue diff proving every emergency grant/policy/object was removed. Maintenance cannot enable itself, grant itself anything, or be a permanent developer login.
+- **R-51 (RM §13 → TM SPEC-06, SES-14):** Break-glass/bootstrap operator paths create identity/platform-admin state only through the identity service and operator procedure of spec §4.4; they do not use erp_maintenance, erp_migrate or erp_owner as a human login, and custodianship remains OPEN (D18/D19).
+
+## 14. Residual limits (honest boundary)
+
+- A successful SQL injection or compromise of erp_tenant_app, erp_platform_app, erp_identity_svc, a worker role or the claimer exposes whatever that role's grants reach, tenant by tenant where context can be set. Role separation shrinks blast radius across surfaces; it does not make a compromised role safe. Acceptance or stronger isolation is **D8 OPEN**.
+- Owner/migration compromise is total for the database. Backup compromise exposes the complete stored dataset. Maintenance enablement is therefore an incident, not a convenience.
+- Audit append-only grants stop normal-path rewriting; a compromised application role can still insert forged audit rows. Tamper-evident anchoring is an OPEN decision; no tamper-proof claim is made.
+- Support read-only stops S writes through grants, transaction mode and allow-list; it does not recall data already released to an authorized operator, and it does not substitute for two-sided consent, scope naming or tenant visibility.
+
+## 15. Open decisions and approval gate
+
+**D1–D27 all remain OPEN.** This draft closes none of them. Decisions that directly bind this catalogue include D8 (RLS residual risk vs stronger isolation), D12 (database roles/grants/matrix/severity/reviewer), D16 (versions/libraries/hosting — including pinned PostgreSQL version and pooler), D20/D22 (support visible-data matrix and lifecycle), D9 (hosting/RPO/RTO/reference size), D13 (key ownership/recovery/restore), D18/D19 (bootstrap/break-glass custodians and MFA recovery), D25/D26 (status matrix and privilege guards). The remaining decisions (D1–D7, D10, D11, D14, D15, D17, D21, D23, D24, D27) also remain OPEN and may amend this catalogue when decided.
+
+Approval gate (PROPOSED): founders approve or amend (a) the eleven-role model and the single membership path, (b) the 45-table grant/policy catalogue, (c) the empty function/view catalogue rule, (d) the R-39 support audit-append resolution, (e) the R-49 backup mechanism, and (f) the companion matrix as the acceptance denominator — before Phase 1A code that depends on them (gate B-code; D12). Pilot/real-data use additionally requires executed matrix evidence with no open Critical/High finding and the D8/D13 decisions (gate B-pilot). Until then this document is a proposal and every test in the companion is **requiring execution, with no result claimed**.
+
+## 16. Requirement traceability index
+
+| Requirement | RM section | TM test IDs | Status |
+|---|---|---|---|
+| R-01…R-12 | RM §1 | CAT-01…CAT-10, ESC-01…ESC-09, SES-01…SES-14, RLS-01…RLS-08 | PROPOSED; tests requiring execution |
+| R-13 | RM §2.1 | CAT-11 | PROPOSED; tests requiring execution |
+| R-14…R-17 | RM §5 | CAT-04, CAT-06, CAT-09, CAT-12, ESC-08, JOB-11 | PROPOSED; tests requiring execution |
+| R-18…R-20 | RM §6 | RLS-01…RLS-03, CAT-11 | PROPOSED; tests requiring execution |
+| R-21…R-24 | RM §7 | CAT-10, ESC-05…ESC-07 | PROPOSED; tests requiring execution |
+| R-25…R-28 | RM §8 | SES-01…SES-14 | PROPOSED; tests requiring execution |
+| R-29…R-31 | RM §9 | JOB-01…JOB-12 | PROPOSED; tests requiring execution |
+| R-32…R-38 | RM §10 | ESC-01…ESC-09 | PROPOSED; tests requiring execution |
+| R-39…R-41 | RM §11 | SUP-01…SUP-08 | PROPOSED; tests requiring execution |
+| R-42…R-47 | RM §12 | POOL-01…POOL-10 | PROPOSED; tests requiring execution |
+| R-48…R-51 | RM §13 | SPEC-01…SPEC-06, CAT-11, CAT-13 | PROPOSED; tests requiring execution |
+
+> **DRAFT NOT APPROVED — NO CODE — NO SQL — NO MIGRATIONS — NO IMPLEMENTATION — FOUNDER APPROVAL REQUIRED. D1–D27 OPEN. No test result is claimed in this document.**

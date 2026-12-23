@@ -1,0 +1,107 @@
+# v2.5.2.2 Updated Open Decisions Register
+
+> **DRAFT NOT APPROVED — NO CODE — NO SQL — NO IMPLEMENTATION — FOUNDER APPROVAL REQUIRED.**
+
+All D1–D27 remain **OPEN**, carried below in verbatim substance from
+`../v2.5.2/V2.5.2_OPEN_DECISIONS_REGISTER.md` (table reproduced unchanged).
+Recommendations are analysis, not approval. Numeric values are proposed
+design values, not promises/SLAs. No capacity, budget, equity, legal
+structure, deadline, price, pilot country/customer or Yemen/Saudi compliance
+position is invented. P-01..P-13 provisional. Gates: B-code before Phase 1A
+code, B-pilot before real data/pilot, B-delete before final deletion, B-sale
+before sale/compliance claims.
+
+This v2.5.2.2 update adds §2: role-model approval items RM-1…RM-12 arising
+from `V2.5.2.2_CROSS_DOCUMENT_CONSISTENCY_REPORT.md` (unresolved items
+U-01…U-18). RM items are **sub-items mapped to existing D-items**; they
+create no new decision authority, close no D-item, and are all **OPEN**.
+No approval is invented anywhere in this document: silence, prior drafts,
+and the existence of a recommendation all leave every item OPEN until both
+founders record a decision with evidence.
+
+## 1. D1–D27 (verbatim substance from v2.5.2; all OPEN)
+
+| # | Problem | Realistic alternatives | Consequences (technical/financial/security/business) | Recommendation | Dependencies | Gate / status |
+|---|---|---|---|---|---|---|
+| D1 | Approve 1A scope only vs whole architecture; one sequence | 1A only, 3 acts / whole / defer | Signing old wording approves known defects; whole freezes spend | 1A only, separate acts | D14 D15 D17 | B-code · **OPEN** |
+| D2 | P-01/02/04/05/08/09/12 touching 1A (texts in v2.5, not v2.5.1) | Item-by-item / bulk / build provisional | Bulk hides dangerous item; provisional flips schema | Item-by-item after retrieving texts | D1 | B-code · **OPEN** |
+| D3 | Tenant resolution membership vs subdomain | Membership / subdomain / membership+hint later | Wildcard/cross-domain cost; host weaker than membership | Membership, hint later only if matches | D4 D6 D16 | B-code · **OPEN** |
+| D4 | Session opaque server vs JWT | Opaque / JWT+refresh / opaque+API token later | JWT revocation/context/suspension harder | Opaque; API token in own scope later | D3 D5 D6 D25 | B-code · **OPEN** |
+| D5 | Tenant MFA obligation | Optional 1A+admin gate pilot / all mandatory / optional always | Admin compromise vs onboarding friction/support cost | Admin mandatory before real data | D4 D19 D27 | B-pilot · **OPEN** |
+| D6 | Simultaneous P+T sessions | Mutually revoking / coexist separated / step-up switch | Hat-confusion incident vs switching friction | Mutually revoking; P+S only under grant | D3 D4 D18 | B-code · **OPEN** |
+| D7 | Permission catalogue incl support.read/deletion_cancel, no execute | As specified / amend traced / reuse weaker | Weaker reuse recreates defect; execute implies authority | As specified + assignment mechanism §13.1 | D20 D22 D23 D26 | B-code · **OPEN** |
+| D8 | RLS residual risk accept vs stronger isolation | Accept+mitigations / stronger now / phased trigger | Injection/compromised role = all tenants; stronger costs ops | Phased written acceptance, wording discipline, trigger to fund | D12 D14 D16 D27 | B-pilot · **OPEN** |
+| D9 | Branch scope, duties, hosting/RPO/RTO, reference size | Scope now values measured / all estimated / defer all | No denominator=no SLA; unenforced branch leaks; stricter RPO costs | Split gates, measure values | D14 D16 D26 | B-code/B-pilot · **OPEN** |
+| D10 | Deletion/retention + export framework/window | Mechanism now durations legal later / full now / defer mechanism | Unlawful deletion; bearer export exit | Mechanism now, no execution, durations legal | D21 D23 D24 D27 | B-code/B-delete · **OPEN** |
+| D11 | Admin status vs subscription truth | Admin 1A→derived 1B / subscription in 1A / dual | Dual truth contradicts; billing pulls scope | Single source per phase, expand migration | D25 D27 | B-code · **OPEN** |
+| D12 | DB roles/grants/matrix/severity/reviewer | All before build+reviewer pilot / partial / self-approve | Acceptance without criterion; review cost in D14 | Approve before build, independent evidence pilot | D8 D14 D20 D25 | B-code/B-pilot · **OPEN** |
+| D13 | Encryption key ownership/recovery/restore | Dual custody+exercise / provider only / single owner | Lost MFA key=re-enrol all; unrestorable backups | Dual custody, provider where fit, exercise | D14 D16 D24 | B-pilot · **OPEN** |
+| D14 | Founder capacity/budget/spending limit | Written cap+stop rule / timebox no cap / open | 19 capabilities half-built; silent overrun | Founders fill cap + stop/rescope rule | D1 D12 D16 D17 | B-code · **OPEN** |
+| D15 | Minimum founder agreement IP/assets | Minimum now / full legal now / defer | Ownership ambiguity poisons contracts; asset access security | Minimum with legal input | D27 D13 D18 | B-code · **OPEN** |
+| D16 | Versions/libraries/licences/hosting/mail/storage | Approved pinned list / latest / minimal no list | Licence/attack surface; recurring cost | Pinned list purpose+exit, scans CI | D9 D13 D14 | B-code · **OPEN** |
+| D17 | First slice order/deferrals | Critical path named gates / all 19 / thinner | Isolation defect late; silent scope loss | Critical path, deferral names gate | D1 D14 D18 | B-code · **OPEN** |
+| D18 | Bootstrap custodians/admin lifecycle routes | Dual-enable + lifecycle in 1A / single+defer / public HTTP | Sock-puppet/dormant admins; day-one lockout | Operator-only, lifecycle in 1A, E+fresh login | D7 D15 D19 D23 | B-code · **OPEN** |
+| D19 | MFA reset/sole-admin recovery/recovery codes | Second admin+E+exercised break-glass / accept lockout / self-service | Self-service=bypass; lockout=platform dead | Dual control, codes→E never P, exercised | D5 D18 D22 | B-code/B-pilot · **OPEN** |
+| D20 | Support visible-data matrix/scope fields | Default deny conditional explicit narrowing / broad / all-or-nothing | Undefined consent; membership/audit sensitivity | Minimum diagnostic, S no download | D7 D22 D12 | B-code · **OPEN** |
+| D21 | Download model/lifetimes/retention/range | Backend token / signed URL / hybrid | Signed cannot recheck; backend bandwidth cost | Backend only, proposed 5m/24h issue window, no range 1A | D9 D10 D24 | B-code · **OPEN** |
+| D22 | Support lifecycle values/consent/bypass | Proposed model no bypass / emergency bypass / extend-transfer | Bypass becomes permanent; consent delays help | Two-sided named operator, single start, proposed 24h/4h | D7 D19 D20 D25 | B-code · **OPEN** |
+| D23 | Deletion authority/quorum/expiry/tenant role | Keep 3(+4th) amend explicitly / reduce 2 / external approver | Weakening irreversible act vs unstaffable quorum | Face staffing, hash-bound, no banked authorization | D7 D10 D18 D24 D27 | B-code/B-delete · **OPEN** |
+| D24 | Retention/legal hold/backup copies/certificates/audit retention | Mechanisms now durations legal / estimated durations / indefinite | Unlawful deletion or forever retention; restore revives | No invented durations; invalidation exercised | D10 D13 D23 D27 | B-delete/B-pilot · **OPEN** |
+| D25 | Suspended/cancelled session/status matrix | Tested matrix admin control-plane / revoke all / keep all write-block | Abuse surface vs trapped customer data/help | One matrix, retention denies, reactivation resurrects none | D4 D11 D21 D22 | B-code · **OPEN** |
+| D26 | Privilege guards/last-admin/templates/scope algebra | Guards every path / self-escalate audited / immutable templates | Escalation in correct-looking RBAC; stranded tenant | Tenant codes only, no self-grant, invariant all paths | D7 D9 D20 | B-code · **OPEN** |
+| D27 | Legal/accounting consultation scope/timing/evidence | Phased by gate / one full now / defer | Wrong legal/accounting boundaries cemented; cost before pilot country | Phased owners+evidence per gate | D10 D11 D15 D23 D24 | B-code/B-pilot/B-delete/B-sale · **OPEN** |
+
+During implementation (recorded per slice, may not reopen D1–D27): per-route
+field limits, sort/filter allow-lists, settings keys if C12 in scope,
+measured rate limits, Argon2id parameters, token lifetimes within approved
+mechanisms. Deferred behind later gates: pilot country/customer/sector,
+pricing/billing/1B, second-country compliance, final deletion execution,
+tenant PITR, on-premise, offline POS, dedicated DB, cache/search, business
+reports, import, public API.
+
+## 2. Role-model approval items (new in v2.5.2.2; all OPEN)
+
+Canonical model: Spec §5.3 eleven roles — `erp_owner` (NOLOGIN),
+`erp_migrate`, `erp_identity_svc`, `erp_tenant_app`, `erp_platform_app`,
+`erp_support_ro`, `erp_job_claimer`, `erp_worker_tenant`,
+`erp_worker_platform`, `erp_backup`, `erp_maintenance` (disabled by
+default); no generic `erp_app`/`erp_worker`. Each RM item must be approved
+or amended with the amendment recorded; checking an RM item does not close
+its parent D-item unless the founders explicitly record that it does.
+
+| # | Approval item (all OPEN) | Consistency source | Mapped D-item(s) | Gate |
+|---|---|---|---|---|
+| RM-1 | Approve/amend the eleven-role list itself, incl. owner NOLOGIN, maintenance disabled-by-default, no generic app/worker role, no BYPASSRLS/SUPERUSER/PUBLIC/transitive membership beyond the migration `SET ROLE` path | Spec §5.3; R-01…R-03 | **D12** (primary), D8 | B-code · **OPEN** |
+| RM-2 | Approve/amend session→role mapping incl. the unmapped surfaces: T0, MFA challenge, invitation/reset/bootstrap token redemption, health/readiness, operator bootstrap command role | U-01, U-05 | **D12**, D3, D4, D6, D18 | B-code · **OPEN** |
+| RM-3 | Decide which role performs S-read audit/support-event append and S logout/end writes, without silently breaking SELECT-only `erp_support_ro` or the fixed session mapping; approve the resulting pool/transaction design | U-02 | **D12**, D20, D22 | B-code · **OPEN** |
+| RM-4 | Approve the concrete `erp_support_ro` SELECT table/column allow-list (incl. conditional memberships/audit/export-metadata/settings/entitlements) and disposition `GET /permissions` (PG table) for S | U-03 | **D20**, D12, D22 | B-code · **OPEN** |
+| RM-5 | Approve the inventoried single-tenant control-plane paths for `erp_platform_app` (provisioning, status, support lifecycle, deletion preparation/approval, entitlements): exact tables/operations/context rule | U-04 | **D12**, D7, D20, D22, D23 | B-code · **OPEN** |
+| RM-6 | Approve pre-context identity mechanism (own-memberships read, session lookup, secret-column access) and the two-role request flow (identity pool → surface pool) | U-05 | **D12**, D4, D6 | B-code · **OPEN** |
+| RM-7 | Approve job claim/execute assignment per job type: claimer scope incl. `platform_jobs`, cross-tenant claim policy, scheduler lock role, tenant-vs-platform classification of every §1.3/§13.7 job type, cleanup enumeration, mail token-write roles | U-06, U-07 | **D12**, D21, D24 | B-code · **OPEN** |
+| RM-8 | Approve backup/maintenance mechanism under FORCE RLS: how `erp_backup` reads completely and restores (authority, catalogue writes), who creates/verifies backups (backup role vs platform worker vs P human), maintenance enablement custodian/grants/expiry | U-08, U-16 | **D12**, D13, D9, D18 | B-code (mechanism) / B-pilot (exercise evidence) · **OPEN** |
+| RM-9 | Decide SECURITY DEFINER policy in fact: zero functions, or the inventoried list with owner (`erp_owner` by name), `search_path`, context validation, single-role EXECUTE grants | U-09 | **D12**, D8 | B-code · **OPEN** |
+| RM-10 | Approve pool architecture: separate pools per login role with per-role sizing vs any shared-pool exception; multi-role request connection rules; pool-leak test design | U-10 | **D12**, D9, D16 | B-code · **OPEN** |
+| RM-11 | Approve the written grant inventory (45 tables × 11 roles: operations, sensitive columns, policy admission, audit-insert rights) or an explicit pre-code gate producing it for founder approval; disposition rate-limit counter storage (46th table or stated alternative) | U-11, U-15 | **D12**, D8, D9, D16 | B-code · **OPEN** |
+| RM-12 | Approve acceptance/traceability completion for roles: per-role negative matrix incl. claimer/worker separation and migrate/backup/maintenance misuse; corrected package inventory (ten documents) and API O-item→D-item mapping; stale-text cleanup | U-12, U-13, U-14, U-18 | **D12**, D1, D20, D22 | B-code · **OPEN** |
+
+Related standing items (not new, restated so the role model is not approved
+in isolation): D8 RLS residual-risk acceptance or funded stronger isolation
+(B-pilot, wording discipline B-code); D7 permission catalogue (codes never
+select/elevate DB roles); D18 bootstrap/break-glass custodians; D19 MFA
+recovery; D13 key ownership/recovery/restore; D9/D16 capacity, pool and
+hosting values; D25/D26 status matrix and privilege guards. All **OPEN**.
+
+## 3. Recording rule
+
+A D/RM item closes only when the founders record: decision text (approve /
+amend / reject with consequence), date, gate, and evidence relied on.
+Recommendations in this register, the consistency report, and prior drafts
+are not decisions. Implementation remains **NO** until the Founder Review
+Checklist gates are satisfied.
+
+> **DRAFT NOT APPROVED — NO CODE — NO SQL — NO IMPLEMENTATION — FOUNDER APPROVAL REQUIRED.**
+>
+> PostgreSQL role terminology in this document follows the canonical model in
+> `../v2.5.2/PHASE_1A_ENGINEERING_SPECIFICATION_v2.5.2.md` §5.3. There is no
+> generic `erp_app`/`erp_worker`; D1–D27 and RM-1…RM-12 remain OPEN unless
+> explicitly decided elsewhere.
